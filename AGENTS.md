@@ -14,7 +14,7 @@
    - 不局限于纯黑盒端到端大模型：鼓励通过**频谱差异分析 + 声源-滤波器（Source-Filter）重建 + 定向基频（F0）与谐波激励补充**、因果特征匹配（流式 kNN / 因果桥接网络）或轻量实时 DSP + Vocoder 混合架构实现。
 4. **已验证的真流式基线（v2 Zero-Gap Streaming）**：
    - 已彻底废除旧版 Edge-TTS 记忆码本 + 单向 Viterbi + 非因果整句 Vocos 解码；
-   - 当前主线为 **Zero-Gap 滑窗截断 SSL（`L=300ms, R=60ms`，复用 Vocos 64ms OLA 零额外延迟）+ 严格因果 `FastCausalMemF0Net`（5.1 MB）+ F0 相干/基频连续 Soft-kNN + 增量 Vocos 24kHz Hann OLA + 有状态因果 DSP**。
+   - 当前主线为 **Zero-Gap 滑窗截断 SSL（`L=300ms, R=60ms`，串行算法前瞻共 12 帧 = 128 ms：64 ms SSL RLA + 64 ms Vocos OLA/RLA）+ 严格因果 `FastCausalMemF0Net`（5.1 MB）+ F0 相干/基频连续 Soft-kNN + 增量 Vocos 24kHz Hann OLA + 有状态因果 DSP**。
 
 ---
 
@@ -31,10 +31,12 @@
   - `test_larynx_stream.py`：端到端真流式基准测试（校验 `RTF < 1.0`、精确样本对齐、接缝二阶导爆音率）
 - **Web 实时测试台**：
   - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI，支持内置样例、上传音频、浏览器麦克风录音、模式/步长切换、双波形 A/B 试听对照与实时 RTF 遥测）
-- **配套真实对照数据（已随 Git 仓库托管，共 210 MB）**：
-  - `dataset/aidataset/audio_breath_{1,2,3}.wav` vs `dataset/aidataset/audio_normal_{1,2,3}.wav`（有效配对 ~8.9 分钟，49,912 帧）
-  - `dataset/audio_breath_9.wav` vs `dataset/audio_normal_9.wav`（3.44s 留出测试句）
-  - `dataset/周六 10点41分.mp3`（~5.9s 完全未见手机实录耳语）
+- **配套真实对照数据**：
+  - Git 仓库托管（共 210 MB）：
+    - `dataset/aidataset/audio_breath_{1,2,3}.wav` vs `dataset/aidataset/audio_normal_{1,2,3}.wav`（有效配对 ~8.9 分钟，49,912 帧）
+    - `dataset/audio_breath_9.wav` vs `dataset/audio_normal_9.wav`（3.44s 留出测试句）
+  - Google Drive `datasets/eval_real/` 托管（因 `.gitignore` 忽略 `*.mp3`，见第 4/5 节）：
+    - `dataset/周六 10点41分.mp3`（~5.9s 完全未见手机实录耳语，严禁用于训练）
 - **历史脚本（仅供参考，不再作为主线）**：
   - `build_clean_yunyang_codebook.py` / `build_full_studio_dataset.py` / `test_clean_yunyang.py` / `test_yunyang_studio_warm.py`
 
