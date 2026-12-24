@@ -5,3 +5,4 @@ __pycache__/
 checkpoints/*.pt
 .cache/
 .env
+outputs/

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>软件版人工喉 · 实时流式测试台</title>
+  <meta name="description" content="纯音频直转、零 ASR/TTS 文本瓶颈的因果流式软件版人工喉在线测试台，支持内置气声样例、上传音频与麦克风实时录音对比。" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23c84b31'/><path d='M8 16h3l2-6 4 12 3-8 2 2h2' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="brand">
+        <h1>软件版人工喉 · 实时流式测试台</h1>
+        <p class="subtitle">纯 Audio → Audio 因果流式重建 · 零文本瓶颈 · 支持任意方言与非语言发声</p>
+      </div>
+      <div class="header-status" id="serverStatus">
+        <span class="status-dot"></span>
+        <span id="serverStatusText">CPU 引擎就绪 · 24 kHz</span>
+      </div>
+    </header>
+
+    <main class="workbench">
+      <!-- Left: Controls -->
+      <section class="panel" aria-label="输入与流式参数配置">
+        <h2 class="panel-title">
+          <span>1. 选择气声输入</span>
+          <span class="panel-hint">单次 ≤ 60 秒</span>
+        </h2>
+
+        <div class="segmented" role="tablist">
+          <button type="button" class="seg-btn active" data-tab="presets" id="tabPresets">内置样例</button>
+          <button type="button" class="seg-btn" data-tab="upload" id="tabUpload">上传音频</button>
+          <button type="button" class="seg-btn" data-tab="record" id="tabRecord">麦克风录音</button>
+        </div>
+
+        <!-- Tab: Presets -->
+        <div class="tab-pane active" id="panePresets">
+          <div class="preset-list" id="presetList">
+            <div class="preset-sub">正在加载内置测试样例...</div>
+          </div>
+        </div>
+
+        <!-- Tab: Upload -->
+        <div class="tab-pane" id="paneUpload">
+          <div class="dropzone" id="dropzone">
+            <div class="dropzone-main">点击或拖拽音频文件到此处</div>
+            <div class="dropzone-sub">支持 WAV / MP3 / FLAC / M4A / OGG / WebM</div>
+            <div class="file-pill" id="selectedFileName"></div>
+            <input type="file" id="fileInput" accept="audio/*" hidden />
+          </div>
+        </div>
+
+        <!-- Tab: Record -->
+        <div class="tab-pane" id="paneRecord">
+          <div class="recorder-box">
+            <button type="button" class="rec-btn" id="recordBtn">
+              <span class="rec-dot"></span>
+              <span id="recordBtnText">开始录制气声</span>
+            </button>
+            <div class="rec-status" id="recordStatus">未录音（点击后对着麦克风轻声气音说话）</div>
+            <audio id="recordPreview" class="audio-native" controls style="display:none;"></audio>
+          </div>
+        </div>
+
+        <hr class="section-divider" />
+
+        <h2 class="panel-title">
+          <span>2. 因果流式参数</span>
+          <span class="panel-hint">前瞻 64 ms</span>
+        </h2>
+
+        <div class="field">
+          <label for="modeSelect">推理模式</label>
+          <select id="modeSelect" class="select-input">
+            <option value="quality">Quality（双编码器最佳音质）</option>
+            <option value="balanced">Balanced（低延迟均衡）</option>
+            <option value="fast">Fast（100ms 极速流式）</option>
+            <option value="multilingual">Multilingual（147 语种底座）</option>
+          </select>
+          <div class="mode-desc" id="modeDesc">
+            双路特征融合 + 基频连续 Soft-kNN，实测盲听清晰度最高（CPU RTF ≈ 0.89）
+          </div>
+        </div>
+
+        <div class="field">
+          <label>流式分块步长（Chunk Size）</label>
+          <div class="chunk-pills" id="chunkPills">
+            <button type="button" class="chunk-pill" data-ms="100">100 ms</button>
+            <button type="button" class="chunk-pill" data-ms="200">200 ms</button>
+            <button type="button" class="chunk-pill active" data-ms="256">256 ms</button>
+          </div>
+        </div>
+
+        <button type="button" class="primary-btn" id="convertBtn">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="convertBtnText">开始逐块流式转换</span>
+        </button>
+
+        <div class="error-banner" id="errorBanner" role="alert"></div>
+      </section>
+
+      <!-- Right: Acoustic Stage & Telemetry -->
+      <div class="stage-stack">
+        <!-- Metrics strip -->
+        <section class="metrics-strip" aria-label="实时流式性能指标">
+          <div class="metric-cell">
+            <div class="metric-label">实时率 RTF</div>
+            <div class="metric-value" id="mRtf">--</div>
+            <div class="metric-sub" id="mRtfHint">目标 &lt; 1.0</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">平均块耗时</div>
+            <div class="metric-value" id="mChunkMs">--</div>
+            <div class="metric-sub" id="mChunkTarget">逐块处理</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">音频时长</div>
+            <div class="metric-value" id="mAudioS">--</div>
+            <div class="metric-sub">24 kHz 单声道</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">算法前瞻</div>
+            <div class="metric-value" id="mLookahead">64 ms</div>
+            <div class="metric-sub">复用 Vocos OLA</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">采样对齐误差</div>
+            <div class="metric-value" id="mSampleDiff">--</div>
+            <div class="metric-sub">输入输出等长</div>
+          </div>
+        </section>
+
+        <!-- Waveform & A/B Player -->
+        <section class="panel" aria-label="音频波形与 A/B 试听对照">
+          <div class="ab-bar">
+            <div>
+              <div class="ab-title" id="stageTitle">尚未运行转换</div>
+              <div class="ab-sub" id="stageSub">在左侧选择内置样例或上传气声音频后，点击“开始逐块流式转换”</div>
+            </div>
+            <div class="track-actions">
+              <button type="button" class="btn-subtle" id="playAbBtn" disabled>A → B 连续对比播放</button>
+              <a class="btn-subtle" id="downloadBtn" href="#" download style="display:none;">下载输出 WAV</a>
+            </div>
+          </div>
+
+          <div id="emptyStage" class="empty-state">
+            <strong>等待测试音频</strong>
+            <p>推荐先选中左侧“留出测试句 · 乌鸦喝水”或“手机实录 · 未见场景气声”直接试听转换效果。</p>
+          </div>
+
+          <div id="tracksContainer" style="display:none;">
+            <div class="track-card">
+              <div class="track-header">
+                <span class="track-label"><span class="swatch swatch-in"></span>原始气声输入（Input）</span>
+              </div>
+              <canvas id="waveIn" class="wave-canvas"></canvas>
+              <audio id="audioIn" class="audio-native" controls></audio>
+            </div>
+
+            <div class="track-card">
+              <div class="track-header">
+                <span class="track-label"><span class="swatch swatch-out"></span>人工喉实时重建输出（Output）</span>
+                <span class="panel-hint" id="outBadge"></span>
+              </div>
+              <canvas id="waveOut" class="wave-canvas"></canvas>
+              <audio id="audioOut" class="audio-native" controls></audio>
+            </div>
+
+            <div class="track-card" id="refTrackCard" style="display:none;">
+              <div class="track-header">
+                <span class="track-label"><span class="swatch swatch-ref"></span>真实正常声参考（Ground Truth）</span>
+                <span class="panel-hint">仅作听觉对照</span>
+              </div>
+              <audio id="audioRef" class="audio-native" controls></audio>
+            </div>
+          </div>
+        </section>
+
+        <!-- Run History -->
+        <section class="panel" id="historyPanel" style="display:none;" aria-label="本次会话对比记录">
+          <h2 class="panel-title">
+            <span>本次会话对比记录</span>
+            <span class="panel-hint">点击任意记录快速切换试听</span>
+          </h2>
+          <div class="history-list" id="historyList"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
