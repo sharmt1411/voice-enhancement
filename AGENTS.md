@@ -47,9 +47,12 @@
   - 在 4 vCPU KVM 环境下，PyTorch 默认 `num_threads=4` 会触发严重 OpenMP 自旋锁争用（`RTF` 飙升至 `3.5–6.4`）。
   - 训练与启动 Web 服务/推理时必须设置 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`（`StreamingArtificialLarynx` 内部亦按模式自动锁定 `threads=1` 双路并行 / `threads=2` 单路）。
 - **Colab 算力加速与实例释放规范（涉及训练必读）**：
-  - **提前初始化与双步授权（强约定）**：凡涉及 **GPU 训练、大规模伪气声生成/提特征或 Colab 重计算任务**，Agent **必须在开工前提前加载 `colab-operator` 技能并初始化环境**，主动引导用户依次完成**两步浏览器授权**（新会话 VM 均无缓存凭证，且两步必须使用同一个 Google 账号 `tangluyang@foxmail.com`）：
-    1. **Colab CLI OAuth2 授权**：安装 `uv tool install --force --with keyrings.alt google-colab-cli`（可执行文件位于 `/home/antigravity/.local/bin/colab`，无桌面环境下 `keyrings.alt` 自动提供 `PlaintextKeyring` 持久化 token；同时确保 `jupyter-kernel-client==0.9.0`、`websocket-client==1.9.2` 兼容），发起登录并将授权链接发给用户，由用户粘贴返回的 `authorization code` 完成 CLI 登录；
-    2. **Colab 内 Google Drive 挂载授权**：创建 GPU 实例后运行 `BROWSER=/bin/true PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab drivemount -s <name> /content/drive`，将 Drive 授权链接发给用户点击“允许”（无需复制码，用户回复“好了”后发送回车确认）；详细命令与超时重试技巧见下方 **Step 5**。
+  - **免重复授权初始化（优先走 `env-setup.sh` + `COLAB_OAUTH_TOKEN_B64`）**：凡涉及 **GPU 训练、大规模伪气声生成/提特征或 Colab 重计算任务**，Agent 应提前加载 `colab-operator` 技能：
+    1. 项目开机脚本 `/home/antigravity/env-setup.sh` 会自动安装 `google-colab-cli`（含 `keyrings.alt`）并在检测到 Antigravity 安全凭据 `COLAB_OAUTH_TOKEN_B64` 时通过 `colab-sync-token` 自动恢复 OAuth2 token 到 `PlaintextKeyring`（新会话直接 `colab whoami` 验证即可，**无需重复浏览器登录**）；
+    2. 仅当 `COLAB_OAUTH_TOKEN_B64` 未配置或 `refresh_token` 失效时，才按下方 **Step 5.4 兜底流程**引导用户重新完成一次 OAuth2 授权。
+  - **默认数据传输路线（方案 A：VM 中转直传，不再依赖 `drive.mount`）**：
+    - **默认不要运行 `colab drivemount`**（避免每次新实例触发浏览器 Drive 授权、120s 超时以及 FUSE 慢 I/O）；
+    - 统一利用当前 VM 已免登录的 `gdrive` 插件 + `colab upload` / `colab download`（或 `colab ssh` tar 管道）将代码、数据、权重在 **Google Drive ↔ 当前 VM ↔ Colab 本地 SSD `/content/`** 之间高速中转，训练完将新产物拉回 VM 再由 `gdrive mutate upload` 存档。
   - **强制及时释放实例**：训练或验证完毕后，**必须立即执行 `colab stop -s <name>` 并用 `colab sessions` 复核无残留在线实例**，严禁空跑消耗计算单元。
 - **必须先用真实声学/听觉指标闭环验收**：
   1. **真流式时延**：逐块处理接口必须验证块对齐（`diff = 0 smp`）及端到端 **`RTF < 1.0`**；
@@ -168,59 +171,50 @@ chmod +x /home/antigravity/.local/bin/cloudflared
 /home/antigravity/.local/bin/cloudflared tunnel --url http://127.0.0.1:8000 --protocol http2 --no-autoupdate
 ```
 
-### Step 5（涉及训练必须前置执行）：初始化 Colab GPU 与 Google Drive 双步授权
+### Step 5（涉及训练必须前置执行）：Colab GPU 免重复授权启动与方案 A 数据中转
 
-> 已实测跑通（`google-colab-cli==0.8.1` + `keyrings-alt==5.0.2` + `Tesla T4 15360 MiB` + `/content/drive/MyDrive/Colab/voice-enhancement`）。
-> 只要任务涉及训练/特征提取，Agent 应先加载 `colab-operator` 技能，并按以下 4 步配合用户完成授权与连通验证：
+> 已实测跑通（`google-colab-cli==0.8.1` + `keyrings-alt==5.0.2` + `Tesla T4 15360 MiB`）。
+> 项目已配置开机脚本 `/home/antigravity/env-setup.sh`（随 Antigravity 项目持久保存，不进 Git），并在安全凭据中配置了环境变量 `COLAB_OAUTH_TOKEN_B64`。只要任务涉及 GPU 训练或特征提取，Agent 应先加载 `colab-operator` 技能，按以下流程执行：
 
-#### 5.1 安装 `google-colab-cli` 并完成第 1 步授权（Colab CLI OAuth2）
+#### 5.1 校验 Colab CLI 与凭据已自动就绪（0 浏览器授权）
 ```bash
-# 1) 安装 CLI（含 keyrings.alt，无桌面环境下自动启用 PlaintextKeyring 持久化 token）
-uv tool install --force --with keyrings.alt google-colab-cli
-export PATH="/home/antigravity/.local/bin:$PATH"
-
-# 2) 发起后台 OAuth2 登录（会打印 https://accounts.google.com/o/oauth2/auth?... 链接并等待输入 code）
-PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab sessions
-# -> Agent 从任务日志取出链接发给用户；用户使用 tangluyang@foxmail.com 授权后复制 authorization code；
-# -> Agent 通过 manage_task(send_input) 将 code + 换行写入后台进程，完成后即持久化在当前会话 VM。
-
-# 3) 校验登录身份（应显示 Email: tangluyang@foxmail.com）
-colab whoami
+# env-setup.sh 已自动安装 colab CLI 并将 /home/antigravity/.local/bin 加入 ~/.bashrc；
+# 若 COLAB_OAUTH_TOKEN_B64 在运行时才注入，显式跑一次同步确保写入 PlaintextKeyring：
+colab-sync-token
+colab whoami   # 应直接显示 Email: tangluyang@foxmail.com，无需人工授权
 ```
 
-#### 5.2 启动 GPU 实例并完成第 2 步授权（Colab 挂载 Google Drive）
+#### 5.2 启动 T4 GPU 并按方案 A（VM 中转直传）传输代码/数据/产物（免 `drive.mount`）
 ```bash
-# 1) 启动 T4 GPU 实例（也可按账号配额选用 L4 / A100）
+# 1) 启动 GPU 实例（也可按配额选用 L4 / A100）
 colab new -s train-t4 --gpu T4
 
-# 2) 挂载 Google Drive（加 BROWSER=/bin/true 避免无桌面环境下拉起 Chrome 报 D-Bus 噪音）
-BROWSER=/bin/true PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab drivemount -s train-t4 /content/drive
-# -> 若首次挂载，日志会打印 authorize-for-drive-credentials-ephem 链接并停在 "Press Enter after you have granted access..."；
-# -> Agent 将链接发给用户，用户用同一账号（tangluyang@foxmail.com）点允许（无需复制码，回复“好了”即可）；
-# -> Agent 通过 manage_task(send_input) 发送换行符 \n 完成凭据下发与挂载。
-#
-# ⚠️ 120s 超时速通技巧：drive.mount 默认 timeout_ms=120000（2 分钟）。若用户超过 2 分钟才点完确认，
-#    日志会出现 "Credentials propagated. Resuming mount..." 后报 ValueError: mount failed，
-#    此时凭据其实已经下发成功——直接重跑一次 `BROWSER=/bin/true colab drivemount -s train-t4 /content/drive`
-#    即可免二次浏览器授权、~15 秒内直接 "Mounted at /content/drive"。
+# 2) 从 Google Drive 拉取所需权重或合成数据包到当前 VM（gdrive 已免登录）
+#    gdrive readonly download <FILE_ID> --out /tmp/data_pack.tar
+
+# 3) 将代码/数据直接推送到 Colab 本地 SSD /content/（比 Drive FUSE 快一个数量级且免二次授权）
+#    小文件/单包：colab upload -s train-t4 /tmp/data_pack.tar /content/data_pack.tar
+#    整个工作目录打包直传：
+tar -czf /tmp/work_bundle.tar.gz -C /home/antigravity/sharmt1411/voice-enhancement src scripts dataset
+colab upload -s train-t4 /tmp/work_bundle.tar.gz /content/work_bundle.tar.gz
+echo '!mkdir -p /content/work && tar -xzf /content/work_bundle.tar.gz -C /content/work' | colab exec -s train-t4
+
+# 4) 在 Colab GPU 执行训练脚本
+#    colab exec -s train-t4 -f scripts/train_on_colab.py
+
+# 5) 将训练产物拉回当前 VM，再通过 gdrive 存档到 Google Drive（checkpoints Folder ID: 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws）
+#    colab download -s train-t4 /content/work/checkpoints/new_model.pt /tmp/new_model.pt
+#    gdrive mutate upload /tmp/new_model.pt --parent 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws
 ```
 
-#### 5.3 验证 GPU 与共享 Drive 目录可读
-```bash
-cat <<'EOF' | colab exec -s train-t4
-import os, torch
-DRIVE_ROOT = '/content/drive/MyDrive/Colab/voice-enhancement'
-print('GPU:', torch.cuda.get_device_name(0), 'CUDA:', torch.cuda.is_available())
-print('DRIVE_ROOT contents:', sorted(os.listdir(DRIVE_ROOT)))
-# 权重目录:     f'{DRIVE_ROOT}/checkpoints'
-# 合成数据集v1: f'{DRIVE_ROOT}/datasets/pseudo_whisper/pseudo_whisper_v1'
-# 特征缓存:     f'{DRIVE_ROOT}/feats_cache'
-EOF
-```
-
-#### 5.4 训练/验证完毕立即释放实例（严禁遗漏）
+#### 5.3 训练/验证完毕立即释放实例（严禁遗漏）
 ```bash
 colab stop -s train-t4
 colab sessions   # 必须确认输出: [colab] No active sessions found on server.
 ```
+
+#### 5.4 兜底流程（仅当 `COLAB_OAUTH_TOKEN_B64` 失效/缺失或确需 `drive.mount` 时使用）
+- **CLI 重新授权**：运行 `PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab sessions`，将打印的 OAuth2 链接发给用户（使用 `tangluyang@foxmail.com`），收到 `authorization code` 后通过 `manage_task(send_input)` 写入；完成后可重新导出 base64 更新 `COLAB_OAUTH_TOKEN_B64`。
+- **可选挂载 Drive（仅超大数据集确需直挂 `/content/drive/MyDrive/Colab/voice-enhancement/datasets/pseudo_whisper/pseudo_whisper_v1` 时）**：运行 `BROWSER=/bin/true PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab drivemount -s train-t4 /content/drive`，引导用户打开 `authorize-for-drive-credentials-ephem` 链接点允许后发送 `\n`；若超过 `drive.mount` 默认 120s 超时而报 `ValueError: mount failed`，因 `Credentials propagated` 已生效，直接重跑同一条 `colab drivemount` 命令即可在 ~15s 内免二次授权挂载成功。
+
 
