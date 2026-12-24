@@ -88,9 +88,11 @@ def synth_world_whisper(
     y: np.ndarray,
     sr: int = SR,
     f1_shift: float = 1.15,
+    widen_lifter: int = 28,
     voiced_gain: float = 0.72,
     hpf_hz: float = 230.0,
     pre_emph: float = 0.60,
+    target_peak: float = 0.45,
     seed: int = 42,
 ) -> np.ndarray:
     """Mode 1: WORLD source-filter pseudo-whisper (pure turbulent excitation, F0=0)."""
@@ -102,7 +104,7 @@ def synth_world_whisper(
     ap = pw.d4c(x, f0, t, sr)
 
     voiced = f0 > 1.0
-    sp_w = _warp_f1_spectrum(sp, sr=sr, f1_shift=f1_shift, widen_lifter=28)
+    sp_w = _warp_f1_spectrum(sp, sr=sr, f1_shift=f1_shift, widen_lifter=widen_lifter)
 
     # Whispered voiced segments lose glottal power relative to unvoiced fricatives
     gain_vec = np.where(voiced, voiced_gain, 1.0)[:, None]
@@ -118,9 +120,8 @@ def synth_world_whisper(
         syn = np.pad(syn, (0, len(y) - len(syn)))
 
     syn = _spectral_tilt_filter(syn.astype(np.float32), sr=sr, hpf_hz=hpf_hz, pre_emph=pre_emph)
-    # Match gentle whisper peak (~0.45)
     pk = float(np.max(np.abs(syn))) + 1e-8
-    syn = syn * (0.45 / pk)
+    syn = syn * (target_peak / pk)
     return syn.astype(np.float32)
 
 
@@ -132,6 +133,8 @@ def synth_lpc_whisper(
     voiced_gain: float = 0.65,
     hpf_hz: float = 250.0,
     pre_emph: float = 0.55,
+    airflow_lpf_hz: float = 3200.0,
+    target_peak: float = 0.45,
     seed: int = 42,
 ) -> np.ndarray:
     """
@@ -156,7 +159,7 @@ def synth_lpc_whisper(
 
     # Pre-generate slightly colored airflow noise (mildly pink-shaped for breath warmth)
     raw_noise = rng.standard_normal(len(x) + win_len + 1024)
-    b_pink, a_pink = butter(1, 3200.0, btype="lowpass", fs=sr)
+    b_pink, a_pink = butter(1, airflow_lpf_hz, btype="lowpass", fs=sr)
     airflow = lfilter(b_pink, a_pink, raw_noise)
     airflow /= np.std(airflow) + 1e-8
 
@@ -204,37 +207,115 @@ def synth_lpc_whisper(
     syn = out[: len(x)] / np.maximum(w_sum[: len(x)], 1e-6)
     syn = _spectral_tilt_filter(syn.astype(np.float32), sr=sr, hpf_hz=hpf_hz, pre_emph=pre_emph)
     pk = float(np.max(np.abs(syn))) + 1e-8
-    syn = syn * (0.45 / pk)
+    syn = syn * (target_peak / pk)
     return syn.astype(np.float32)
 
 
-def synth_phone_whisper(y: np.ndarray, sr: int = SR, seed: int = 123) -> np.ndarray:
+def synth_phone_whisper(
+    y: np.ndarray,
+    sr: int = SR,
+    seed: int = 123,
+    f1_shift: float = 1.18,
+    bw_expand: float = 0.96,
+    voiced_gain: float = 0.70,
+    hpf_hz: float = 260.0,
+    mix_alpha: float = 0.45,
+    bp_low: float = 220.0,
+    bp_high: float = 7800.0,
+    agc_drive: float = 2.2,
+    noise_rms: float = 0.0025,
+    target_peak: float = 0.48,
+) -> np.ndarray:
     """
     Mode 3: Realistic near-field mobile-phone whisper (domain-randomized).
     Blends WORLD F1-warped formants + LPC breath transients + phone mic EQ + soft AGC + air floor.
     """
     rng = np.random.default_rng(seed)
-    w1 = synth_world_whisper(y, sr=sr, f1_shift=1.18, voiced_gain=0.70, hpf_hz=260.0, pre_emph=0.65, seed=seed)
-    w2 = synth_lpc_whisper(y, sr=sr, bw_expand=0.96, voiced_gain=0.68, hpf_hz=260.0, pre_emph=0.60, seed=seed + 1)
-    mix = 0.45 * w1 + 0.55 * w2
+    w1 = synth_world_whisper(
+        y, sr=sr, f1_shift=f1_shift, voiced_gain=voiced_gain, hpf_hz=hpf_hz, pre_emph=0.65, seed=seed
+    )
+    w2 = synth_lpc_whisper(
+        y, sr=sr, bw_expand=bw_expand, voiced_gain=voiced_gain * 0.97, hpf_hz=hpf_hz, pre_emph=0.60, seed=seed + 1
+    )
+    mix = mix_alpha * w1 + (1.0 - mix_alpha) * w2
 
-    # Phone mic band-limit (220 Hz - 7800 Hz)
-    sos_bp = butter(3, [220.0, 7800.0], btype="bandpass", fs=sr, output="sos")
+    # Phone mic band-limit
+    sos_bp = butter(3, [bp_low, bp_high], btype="bandpass", fs=sr, output="sos")
     mix = sosfiltfilt(sos_bp, mix).astype(np.float32)
 
     # Mild soft-knee compression (simulating mobile AGC)
-    mix = np.tanh(mix * 2.2) / np.tanh(2.2)
+    mix = np.tanh(mix * agc_drive) / np.tanh(agc_drive)
 
-    # Subtle natural room / mic thermal noise floor (-48 dB)
+    # Subtle natural room / mic thermal noise floor
     noise = rng.standard_normal(len(mix)).astype(np.float32)
-    sos_n = butter(2, [180.0, 6500.0], btype="bandpass", fs=sr, output="sos")
+    sos_n = butter(2, [180.0, min(6500.0, bp_high)], btype="bandpass", fs=sr, output="sos")
     noise = sosfiltfilt(sos_n, noise).astype(np.float32)
-    noise = noise / (np.sqrt(np.mean(noise ** 2)) + 1e-8) * 0.0025
+    noise = noise / (np.sqrt(np.mean(noise ** 2)) + 1e-8) * noise_rms
 
     out = mix + noise
     pk = float(np.max(np.abs(out))) + 1e-8
-    out = out * (0.48 / pk)
+    out = out * (target_peak / pk)
     return out.astype(np.float32)
+
+
+def synth_random_whisper(
+    y: np.ndarray,
+    mode: str,
+    seed: int,
+    sr: int = SR,
+) -> Tuple[np.ndarray, dict]:
+    """
+    Domain-randomized physically calibrated pseudo-whisper synthesis for large-scale training.
+    Returns (whisper_audio_24k, sampled_params_dict) with exact sample alignment len(out) == len(y).
+    """
+    rng = np.random.default_rng(seed)
+    target_peak = float(rng.uniform(0.28, 0.62))
+
+    if mode == "world_whisper":
+        params = {
+            "f1_shift": round(float(rng.uniform(1.08, 1.24)), 4),
+            "widen_lifter": int(rng.integers(22, 35)),
+            "voiced_gain": round(float(rng.uniform(0.55, 0.85)), 4),
+            "hpf_hz": round(float(rng.uniform(190.0, 310.0)), 1),
+            "pre_emph": round(float(rng.uniform(0.45, 0.78)), 4),
+            "target_peak": round(target_peak, 4),
+            "seed": int(seed),
+        }
+        out = synth_world_whisper(y, sr=sr, **params)
+    elif mode == "lpc_whisper":
+        params = {
+            "lpc_order": int(rng.choice([22, 24, 26, 28])),
+            "bw_expand": round(float(rng.uniform(0.945, 0.980)), 4),
+            "voiced_gain": round(float(rng.uniform(0.50, 0.82)), 4),
+            "hpf_hz": round(float(rng.uniform(200.0, 320.0)), 1),
+            "pre_emph": round(float(rng.uniform(0.40, 0.72)), 4),
+            "airflow_lpf_hz": round(float(rng.uniform(2400.0, 4400.0)), 1),
+            "target_peak": round(target_peak, 4),
+            "seed": int(seed),
+        }
+        out = synth_lpc_whisper(y, sr=sr, **params)
+    elif mode == "phone_whisper":
+        params = {
+            "f1_shift": round(float(rng.uniform(1.10, 1.24)), 4),
+            "bw_expand": round(float(rng.uniform(0.945, 0.978)), 4),
+            "voiced_gain": round(float(rng.uniform(0.55, 0.82)), 4),
+            "hpf_hz": round(float(rng.uniform(210.0, 320.0)), 1),
+            "mix_alpha": round(float(rng.uniform(0.30, 0.65)), 4),
+            "bp_low": round(float(rng.uniform(180.0, 300.0)), 1),
+            "bp_high": round(float(rng.uniform(6200.0, 8600.0)), 1),
+            "agc_drive": round(float(rng.uniform(1.5, 3.0)), 4),
+            "noise_rms": round(float(10.0 ** rng.uniform(-3.1, -2.25)), 6),
+            "target_peak": round(target_peak, 4),
+            "seed": int(seed),
+        }
+        out = synth_phone_whisper(y, sr=sr, **params)
+    else:
+        raise ValueError(f"Unknown pseudo-whisper mode: {mode}")
+
+    if len(out) != len(y):
+        out = out[: len(y)] if len(out) > len(y) else np.pad(out, (0, len(y) - len(out)))
+    return out.astype(np.float32), params
+
 
 
 def main():

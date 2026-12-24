@@ -122,16 +122,33 @@ out_path, rtf, avg_lat_ms = larynx.process_file_streaming(
 
 ---
 
+## 大规模伪气声预训练数据集（`pseudo_whisper_v1`）
+
+为突破单说话人 8.9 分钟真实录音的跨语种、跨方言与多音色泛化上限，项目已基于物理标定反向伪气声合成器构建并上传 **`pseudo_whisper_v1`**（Google Drive Folder ID: `1HrNrnlNLObzHS4fwkiSGfbIhvk99yubP`）：
+
+- **规模**：**12,000 条** 0 ms 严格逐样本对齐配对（11,000 训练 / 15.193 h + 1,000 说话人隔离验证 / 1.351 h），共 **16.544 小时 / 558.4 万 Vocos 帧**，打包为 12 个无损 24 kHz FLAC WebDataset `.tar` 分片（共 2.721 GB）。
+- **域随机化配比**：`40.12% world_whisper` + `39.84% lpc_whisper` + `20.04% phone_whisper`，每条独立随机化声道共振峰偏移、带宽阻尼、高通截止、预加重及手机带通/AGC/底噪。
+- **六大声学域**：普通话多说话人（`AISHELL-3` 4,000 条）、中文八大方言+粤语+吴语+台语（2,800 条）、英语录音棚（`LibriTTS-R` 2,000 条）、多口音英语（`VCTK` 1,000 条）、情绪/语气发声（`Expresso` 剔除 `whisper` 后 1,000 条）、跨语种日/韩/法/西/德（`FLEURS` 1,200 条）。
+- **清单与复现**：完整元信息、SHA-256 与 Drive File ID 见 [`manifests/pseudo_whisper_v1_summary.json`](manifests/pseudo_whisper_v1_summary.json) 与 [`manifests/pseudo_whisper_v1_manifest.jsonl.gz`](manifests/pseudo_whisper_v1_manifest.jsonl.gz)。
+
+---
+
 ## 目录结构
 
 ```
 ├── scripts/
-│   └── build_larynx.py         # 无泄露对齐、滑窗特征提取与两阶段 F0 相干 Soft-kNN 训练导出
+│   ├── build_larynx.py                 # 无泄露对齐、滑窗特征提取与两阶段 F0 相干 Soft-kNN 训练导出
+│   ├── pseudo_whisper.py               # 物理标定反向伪气声合成器（world / lpc / phone + 域随机化）
+│   ├── build_pseudo_whisper_dataset.py # 多语种/多方言大规模伪气声 WebDataset 分片构建器
+│   └── verify_pseudo_whisper_dataset.py# SHA-256、防说话人泄露与 0 样本对齐声学校验器
+├── manifests/
+│   ├── pseudo_whisper_v1_summary.json  # pseudo_whisper_v1 统计、SHA-256 与 Google Drive File ID 索引
+│   └── pseudo_whisper_v1_manifest.jsonl.gz # 12,000 条样本全量元数据与随机合成参数清单
 ├── src/
-│   ├── larynx_models.py        # FastCausalMemF0Net 严格因果膨胀门控网络
-│   └── stream_larynx.py        # 逐块流式引擎（process_chunk / flush / process_file_streaming）
-├── test_larynx_stream.py       # 端到端真流式 RTF、样本对齐与接缝爆音校验
-├── checkpoints/                # 由 build_larynx.py 生成（gitignored）
-├── dataset/                    # 配对耳语/正常声学数据
-└── requirements.txt            # 兼容 PyTorch 2.x 的依赖版本约束
+│   ├── larynx_models.py                # FastCausalMemF0Net 严格因果膨胀门控网络
+│   └── stream_larynx.py                # 逐块流式引擎（process_chunk / flush / process_file_streaming）
+├── test_larynx_stream.py               # 端到端真流式 RTF、样本对齐与接缝爆音校验
+├── checkpoints/                        # 由 build_larynx.py 生成（gitignored）
+├── dataset/                            # 真实配对耳语/正常声学基准数据
+└── requirements.txt                    # 兼容 PyTorch 2.x 的依赖版本约束
 ```

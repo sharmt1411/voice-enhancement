@@ -1,0 +1,248 @@
+{
+  "dataset_name": "pseudo_whisper_v1",
+  "version": "1.0",
+  "sample_rate": 24000,
+  "audio_format": "FLAC_PCM_16_MONO",
+  "alignment": "0ms_exact_sample_aligned",
+  "total_pairs": 12000,
+  "total_duration_hours": 16.544,
+  "total_frames_vocos_93_75hz": 5583711,
+  "unique_speaker_ids": 1992,
+  "total_size_gb": 2.721,
+  "splits": {
+    "train": {
+      "pairs": 11000,
+      "hours": 15.193
+    },
+    "val": {
+      "pairs": 1000,
+      "hours": 1.351
+    }
+  },
+  "synthesis_modes": {
+    "world_whisper": {
+      "pairs": 4814,
+      "pct": 40.12
+    },
+    "lpc_whisper": {
+      "pairs": 4781,
+      "pct": 39.84
+    },
+    "phone_whisper": {
+      "pairs": 2405,
+      "pct": 20.04
+    }
+  },
+  "domains": {
+    "mandarin_studio": {
+      "pairs": 4000,
+      "hours": 3.638
+    },
+    "chinese_dialect": {
+      "pairs": 2800,
+      "hours": 4.52
+    },
+    "english_studio": {
+      "pairs": 2000,
+      "hours": 3.292
+    },
+    "cross_lingual": {
+      "pairs": 1200,
+      "hours": 3.092
+    },
+    "expressive_emotional": {
+      "pairs": 1000,
+      "hours": 1.038
+    },
+    "english_multi_accent": {
+      "pairs": 1000,
+      "hours": 0.965
+    }
+  },
+  "languages": {
+    "zh-CN": {
+      "pairs": 4000,
+      "hours": 3.638
+    },
+    "en": {
+      "pairs": 2000,
+      "hours": 3.292
+    },
+    "zh-dialect": {
+      "pairs": 1600,
+      "hours": 2.429
+    },
+    "en-expr": {
+      "pairs": 1000,
+      "hours": 1.038
+    },
+    "en-accent": {
+      "pairs": 1000,
+      "hours": 0.965
+    },
+    "yue": {
+      "pairs": 400,
+      "hours": 1.264
+    },
+    "zh-TW": {
+      "pairs": 400,
+      "hours": 0.508
+    },
+    "wuu": {
+      "pairs": 400,
+      "hours": 0.319
+    },
+    "de": {
+      "pairs": 240,
+      "hours": 0.59
+    },
+    "es": {
+      "pairs": 240,
+      "hours": 0.638
+    },
+    "ko": {
+      "pairs": 240,
+      "hours": 0.641
+    },
+    "fr": {
+      "pairs": 240,
+      "hours": 0.556
+    },
+    "ja": {
+      "pairs": 240,
+      "hours": 0.667
+    }
+  },
+  "sources": {
+    "MatrixStudio/AISHELL-3": 4000,
+    "parler-tts/libritts_r_filtered": 2000,
+    "TwinkStart/KeSpeech": 1600,
+    "ylacombe/expresso": 1000,
+    "sanchit-gandhi/vctk": 1000,
+    "google/fleurs:yue_hant_hk": 400,
+    "justin0711/taiwan-mandarin-tts-24k": 400,
+    "CjangCjengh/shanghainese_tts": 400,
+    "google/fleurs:de_de": 240,
+    "google/fleurs:es_419": 240,
+    "google/fleurs:ko_kr": 240,
+    "google/fleurs:fr_fr": 240,
+    "google/fleurs:ja_jp": 240
+  },
+  "shards": [
+    {
+      "filename": "train_0000.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 243353600,
+      "size_mb": 232.08,
+      "sha256": "2d1b095c75d5705028852c5ab8703454f09ea0132ab621e5ca499cdf7f07f060",
+      "drive_file_id": "1GTR25j6VzO4FlgrCakaQUfUt8jKKqs71"
+    },
+    {
+      "filename": "train_0001.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 241172480,
+      "size_mb": 230.0,
+      "sha256": "ebc01260456fe4a2170272168e28e3e78004f177219790e2ba19d59dd3b31c72",
+      "drive_file_id": "1TpLEr5AzYqnBFBxexeLAY5-tpEsxn15R"
+    },
+    {
+      "filename": "train_0002.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 244305920,
+      "size_mb": 232.99,
+      "sha256": "ab7c7afb4c6501c13ef3952232ac5774cbb7f6df66a816265b6536c17deecae0",
+      "drive_file_id": "1usbbuVyS3MU05pSw5zW6hAIRBQQgmFiP"
+    },
+    {
+      "filename": "train_0003.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 242442240,
+      "size_mb": 231.21,
+      "sha256": "985281c3645a786262b0baa770428107993d32d14471a0d63a742c2716cf957a",
+      "drive_file_id": "1TN8qw0g--US-Sq576D_LFWMaHqFOEZy9"
+    },
+    {
+      "filename": "train_0004.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 246056960,
+      "size_mb": 234.66,
+      "sha256": "22b3529230b400db7e21a539f0b846a10b96ce04f39a634312d64c568d6b862d",
+      "drive_file_id": "1VchpysaX4J_Zsk5dDaBz8QHT4pyXt4By"
+    },
+    {
+      "filename": "train_0005.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 249477120,
+      "size_mb": 237.92,
+      "sha256": "22083fda052491afb39cf348df266117ff8fbf08a7143d3edf97f92699757ed2",
+      "drive_file_id": "1KISYvim9c_VJ1hSQGTFeJsYJg1x3b9sP"
+    },
+    {
+      "filename": "train_0006.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 245370880,
+      "size_mb": 234.0,
+      "sha256": "a6ddc47a50de7fcf496c001c4c98585cc7cffeae1db826bf0ee17779de8ab984",
+      "drive_file_id": "1TN7s4xiHvkeKc_qGSAA0CYTj19kCZAmk"
+    },
+    {
+      "filename": "train_0007.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 236656640,
+      "size_mb": 225.69,
+      "sha256": "3a7b2d9cc9a8f5531c735cedc70c6ff1aa0b22f68348070cd3c04f6092e98021",
+      "drive_file_id": "188JTUsV9Apvn4iKLcKAQzeqXKSSRSGwt"
+    },
+    {
+      "filename": "train_0008.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 245944320,
+      "size_mb": 234.55,
+      "sha256": "c31b071a228e883255f39f8efa09096f0ee33782cf0d1196716bb475f24feed1",
+      "drive_file_id": "1opC0QvHKbvVjlv8VGj_jT8qOUUkEfvmi"
+    },
+    {
+      "filename": "train_0009.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 245504000,
+      "size_mb": 234.13,
+      "sha256": "88b25948fa94699fc21c4a4b6d201d4adc5de51d07be1e3f1edd49ebee33a936",
+      "drive_file_id": "14OAx8xSFzjbRWbz0TVEk3gBLl86prBFy"
+    },
+    {
+      "filename": "train_0010.tar",
+      "split": "train",
+      "num_pairs": 1000,
+      "size_bytes": 241459200,
+      "size_mb": 230.27,
+      "sha256": "937b64ea1096102b2e4420846a3685d6b7d793fa8ada4f104729479b0746dbb0",
+      "drive_file_id": "1i3Vrt8MsEEpSZE13lq8DzUkhYZWzLen8"
+    },
+    {
+      "filename": "val_0000.tar",
+      "split": "val",
+      "num_pairs": 1000,
+      "size_bytes": 239738880,
+      "size_mb": 228.63,
+      "sha256": "b754ea19ea3707939494f1b5e72cc92bd7e118c57174ba1f6f16d83258fda5d7",
+      "drive_file_id": "1PgfqHWRQ2GYHAImJ6UFgYF3EQ33GH3US"
+    }
+  ],
+  "drive": {
+    "folder_path": "My Drive/Colab/voice-enhancement/datasets/pseudo_whisper/pseudo_whisper_v1",
+    "folder_id": "1HrNrnlNLObzHS4fwkiSGfbIhvk99yubP",
+    "folder_url": "https://drive.google.com/drive/folders/1HrNrnlNLObzHS4fwkiSGfbIhvk99yubP",
+    "summary_file_id": "1C49MbMUWUxqEoe_wouByfOmhmzSuq6yv",
+    "manifest_file_id": "11PYYbSKYPRYhdM7-khfTeW_gWxY1bIzL"
+  }
+}

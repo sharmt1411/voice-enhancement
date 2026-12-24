@@ -24,7 +24,10 @@
   - `src/larynx_models.py`：`FastCausalMemF0Net`（纯因果 `Conv1d(groups=1)` 膨胀门控 WaveNet，感受野 37 帧 ≈ 395ms，联合预测 768-d 目标检索向量 + `log F0` + `UV`）
   - `src/stream_larynx.py`：`StreamingArtificialLarynx`（真逐块接口 `process_chunk()` + `flush()` + `process_file_streaming()`，支持 `quality` / `balanced` / `fast` / `multilingual` 四种模式，输入输出严格 `diff = 0 smp`）
   - `scripts/build_larynx.py`：无泄露互相关对齐（修正 `-11/-12` 帧漂移，隔离 Pair 1 `[16s..28s]`）、`L=300ms/R=60ms` 滑窗特征提取、两阶段 F0 相干 Soft-kNN 训练与 `fp16` 码本/权重导出
-  - `scripts/pseudo_whisper.py`：物理标定反向伪气声合成器（`Normal -> Pseudo-Whisper`，0ms 天然对齐，含 `world_whisper`、`lpc_whisper`、`phone_whisper` 三种模式；大规模训练推荐按 **40% WORLD + 40% LPC + 20% Phone Mix** 多视图域随机化扩充输入，目标码本不重复存）
+  - `scripts/pseudo_whisper.py`：物理标定反向伪气声合成器（`Normal -> Pseudo-Whisper`，0ms 天然对齐，含 `world_whisper`、`lpc_whisper`、`phone_whisper` 三种模式及 `synth_random_whisper()` 物理边界域随机化；大规模训练采用 **40% WORLD + 40% LPC + 20% Phone Mix** 多视图域随机化扩充输入，目标码本不重复存）
+  - `scripts/build_pseudo_whisper_dataset.py`：多语种/多方言大规模伪气声配对数据集并行构建器（支持分阶段断点续跑 `--only`、自动跨划分说话人去重、WebDataset 风格 1,000 条/片无损 24kHz FLAC `.tar` 打包与 SHA-256 清单生成）
+  - `scripts/verify_pseudo_whisper_dataset.py`：分片 SHA-256、3 文件完整性、说话人防泄露与 0 样本对齐声学校验器
+  - `manifests/pseudo_whisper_v1_summary.json` + `manifests/pseudo_whisper_v1_manifest.jsonl.gz`：`pseudo_whisper_v1` 全量元信息、分片 SHA-256、Drive File ID 与 12,000 条逐样本随机化合成参数清单（0.69 MB，随 Git 托管）
   - `test_larynx_stream.py`：端到端真流式基准测试（校验 `RTF < 1.0`、精确样本对齐、接缝二阶导爆音率）
 - **Web 实时测试台**：
   - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI，支持内置样例、上传音频、浏览器麦克风录音、模式/步长切换、双波形 A/B 试听对照与实时 RTF 遥测）
@@ -58,8 +61,8 @@
 ## 4. 远端资产与 Google Drive 目录结构（防跨会话丢失）
 
 > **双轨同步原则**：
-> - **GitHub (`sharmt1411/voice-enhancement`, `main` 分支)**：存放所有代码、脚本、`web_app/`、`AGENTS.md`、依赖清单与现有 210 MB 真实基准数据；**严禁提交 `checkpoints/*.pt` 或 GB 级合成音频**。
-> - **Google Drive (`tangluyang@foxmail.com`)**：存放模型权重、码本、大规模合成数据集与特征缓存；已将 `Colab/voice-enhancement/` 挂载到本项目资源，**新窗口与 Colab GPU 双端共享**。
+> - **GitHub (`sharmt1411/voice-enhancement`, `main` 分支)**：存放所有代码、脚本、`web_app/`、`AGENTS.md`、`manifests/` 清单、依赖清单与现有 210 MB 真实基准数据；**严禁提交 `checkpoints/*.pt` 或 GB 级合成音频**。
+> - **Google Drive (`tangluyang@foxmail.com`)**：存放模型权重、码本、大规模合成数据集与特征缓存；已将 `Colab/voice-enhancement/` 与 `pseudo_whisper_v1/` 挂载到本项目资源，**新窗口与 Colab GPU 双端共享**。
 
 ### Google Drive 远端目录树与 Folder ID
 
@@ -77,12 +80,39 @@ My Drive/Colab/ (ID: 1DTKAMJ6j-xAwQlmdNxUYAoh2d9ydlSFJ)
     ├── datasets/ (ID: 1xFExBoVrRa4qHpvjmebCbyUFVQE1g0QX)
     │   ├── eval_real/ (ID: 1OiCENF4EhTTkdS8B1OUcx_1JpUExHSem)       # 真实域外评估音频（严禁进入训练集/码本）
     │   │   └── 周六 10点41分.mp3 (ID: 1caInWTrDK48akSYYSL0_GhvDfNfWMNik, 92.5 KB)  # ~5.9s 手机实录未见气声，专用于域外泛化评估与盲听验收
-    │   ├── raw_clean/ (ID: 1VdoiwA6GyJau94Q-BNUY4pecnEgXawJg)       # 开源干净正常声源（如 AISHELL-3 / LibriTTS 子集）
-    │   └── pseudo_whisper/ (ID: 1JwjB2qCmZOfjri8A59YkYYkIFUGyHqzr)  # 合成伪气声配对集（务必用 FLAC + .tar 分片存储）
+    │   ├── raw_clean/ (ID: 1VdoiwA6GyJau94Q-BNUY4pecnEgXawJg)       # 开源干净正常声源预留目录（v1 已按配对形式内置于 pseudo_whisper_v1）
+    │   └── pseudo_whisper/ (ID: 1JwjB2qCmZOfjri8A59YkYYkIFUGyHqzr)  # 合成伪气声配对集（无损 FLAC + .tar 分片存储）
+    │       └── pseudo_whisper_v1/ (ID: 1HrNrnlNLObzHS4fwkiSGfbIhvk99yubP) [已挂载为项目资源, 12,000 对 / 16.544h / 2.721 GB]
+    │           ├── dataset_summary.json (ID: 1C49MbMUWUxqEoe_wouByfOmhmzSuq6yv, 6.4 KB)
+    │           ├── manifest.jsonl       (ID: 11PYYbSKYPRYhdM7-khfTeW_gWxY1bIzL, 6.7 MB)
+    │           ├── train_0000.tar       (ID: 1GTR25j6VzO4FlgrCakaQUfUt8jKKqs71, 232.1 MB, 1,000 对)
+    │           ├── train_0001.tar       (ID: 1TpLEr5AzYqnBFBxexeLAY5-tpEsxn15R, 230.0 MB, 1,000 对)
+    │           ├── train_0002.tar       (ID: 1usbbuVyS3MU05pSw5zW6hAIRBQQgmFiP, 233.0 MB, 1,000 对)
+    │           ├── train_0003.tar       (ID: 1TN8qw0g--US-Sq576D_LFWMaHqFOEZy9, 231.2 MB, 1,000 对)
+    │           ├── train_0004.tar       (ID: 1VchpysaX4J_Zsk5dDaBz8QHT4pyXt4By, 234.7 MB, 1,000 对)
+    │           ├── train_0005.tar       (ID: 1KISYvim9c_VJ1hSQGTFeJsYJg1x3b9sP, 237.9 MB, 1,000 对)
+    │           ├── train_0006.tar       (ID: 1TN7s4xiHvkeKc_qGSAA0CYTj19kCZAmk, 234.0 MB, 1,000 对)
+    │           ├── train_0007.tar       (ID: 188JTUsV9Apvn4iKLcKAQzeqXKSSRSGwt, 225.7 MB, 1,000 对)
+    │           ├── train_0008.tar       (ID: 1opC0QvHKbvVjlv8VGj_jT8qOUUkEfvmi, 234.6 MB, 1,000 对)
+    │           ├── train_0009.tar       (ID: 14OAx8xSFzjbRWbz0TVEk3gBLl86prBFy, 234.1 MB, 1,000 对)
+    │           ├── train_0010.tar       (ID: 1i3Vrt8MsEEpSZE13lq8DzUkhYZWzLen8, 230.3 MB, 1,000 对)
+    │           └── val_0000.tar         (ID: 1PgfqHWRQ2GYHAImJ6UFgYF3EQ33GH3US, 228.6 MB, 1,000 对, 跨说话人隔离验证)
     └── feats_cache/ (ID: 1afu8lcUm23C5hW8OAKU1U5cDcIvkw2Wa)         # 预提取滑窗 SSL 特征缓存（Colab 重训免重复提特征）
 ```
 
-> **大规模合成数据存储规范**：向 `datasets/pseudo_whisper/` 存放数据时，避免散落数万个小 WAV 文件；建议统一转为无损 `FLAC` 并按每 1000 条打包为 `.tar` 分片，清单文件（`manifest.jsonl`）可随代码留存 Git。
+### `pseudo_whisper_v1` 已登记数据集规格（Stage 1 预训练主数据集）
+
+- **总规模**：**12,000 条** 0 ms 严格逐样本对齐配对（`train`: 11,000 条 / 15.193 h；`val`: 1,000 条 / 1.351 h），总计 **16.544 小时 / 5,583,711 Vocos 24 kHz 帧**（约为现有 8.9 分钟真实配对数据的 **112 倍**），无损 24 kHz 单声道 16-bit FLAC 打包总体积 **2.721 GB**。
+- **WebDataset 分片结构**：每个 `.tar` 内每条样本由 `{uid}.clean.flac` + `{uid}.whisper.flac` + `{uid}.json` 组成，全部 12 分片均按域均匀混洗；`AISHELL-3 / KeSpeech / LibriTTS-R / VCTK` 443 位说话人严格跨 train/val 零泄露，`Expresso` 已剔除原库 `whisper` 样式。
+- **合成模式配比（逐条物理边界域随机化）**：`world_whisper` 4,814 条（40.12%）+ `lpc_whisper` 4,781 条（39.84%）+ `phone_whisper` 2,405 条（20.04%）。
+- **六大声学域构成（13 语种/方言组）**：
+  - 普通话多说话人录音棚（`AISHELL-3`）：4,000 条（3.638 h）
+  - 中文方言与口音（`KeSpeech` 八大方言 1,600 条 + 粤语 `FLEURS yue` 400 条 + 台湾国语 400 条 + 上海话吴语 400 条）：2,800 条（4.520 h）
+  - 英语录音棚（`LibriTTS-R`）：2,000 条（3.292 h）
+  - 跨语种音素多样性（`FLEURS` 日/韩/法/西/德各 240 条）：1,200 条（3.092 h）
+  - 情绪/语气发声（`Expresso`，不含 `whisper`）：1,000 条（1.038 h）
+  - 多口音英语（`VCTK` 仅 `mic1`）：1,000 条（0.965 h）
+- **声学抽检验收（120 对跨全分片解码）**：0 样本对齐误差、`Clean HF(>1kHz)=0.158 / Voiced=0.584` vs `Whisper HF(>1kHz)=0.674 / Voiced=0.038`，所有 12 分片 SHA-256 校验通过（详见证于 [`manifests/pseudo_whisper_v1_summary.json`](manifests/pseudo_whisper_v1_summary.json)）。
 
 ---
 
@@ -97,7 +127,7 @@ uv venv /home/antigravity/.venv_larynx --python 3.12
 uv pip install --python /home/antigravity/.venv_larynx/bin/python \
   torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 uv pip install --python /home/antigravity/.venv_larynx/bin/python \
-  -r requirements.txt fastapi uvicorn python-multipart pyworld librosa
+  -r requirements.txt fastapi uvicorn python-multipart pyworld librosa "setuptools<81"
 ```
 
 ### Step 2：从 Google Drive 秒速拉回 245 MB 权重与域外测试音频
@@ -110,6 +140,12 @@ gdrive readonly ls 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws --json | \
 # 拉回真实手机实录域外评估音频（严禁用于训练，仅作评估与 Web 测试台样例）
 gdrive readonly download 1caInWTrDK48akSYYSL0_GhvDfNfWMNik \
   --out "/home/antigravity/sharmt1411/voice-enhancement/dataset/周六 10点41分.mp3"
+# 如需在本地 VM 拉取 pseudo_whisper_v1 全量 2.72 GB 数据集（12 个 .tar 分片 + 清单）：
+# mkdir -p /home/antigravity/pseudo_whisper_v1
+# gdrive readonly ls 1HrNrnlNLObzHS4fwkiSGfbIhvk99yubP --json | \
+#   jq -r '.[] | "\(.id) \(.name)"' | while read -r fid fname; do
+#     gdrive readonly download "$fid" --out "/home/antigravity/pseudo_whisper_v1/$fname"
+#   done
 ```
 
 ### Step 3：验证真流式引擎（确认 `RTF < 1.0` 且 `diff = 0 smp`）
@@ -176,9 +212,9 @@ import os, torch
 DRIVE_ROOT = '/content/drive/MyDrive/Colab/voice-enhancement'
 print('GPU:', torch.cuda.get_device_name(0), 'CUDA:', torch.cuda.is_available())
 print('DRIVE_ROOT contents:', sorted(os.listdir(DRIVE_ROOT)))
-# 权重目录:   f'{DRIVE_ROOT}/checkpoints'
-# 合成数据集: f'{DRIVE_ROOT}/datasets/pseudo_whisper'
-# 特征缓存:   f'{DRIVE_ROOT}/feats_cache'
+# 权重目录:     f'{DRIVE_ROOT}/checkpoints'
+# 合成数据集v1: f'{DRIVE_ROOT}/datasets/pseudo_whisper/pseudo_whisper_v1'
+# 特征缓存:     f'{DRIVE_ROOT}/feats_cache'
 EOF
 ```
 
