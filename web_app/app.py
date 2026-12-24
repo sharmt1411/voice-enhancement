@@ -42,7 +42,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PRESET_CACHE_DIR = OUTPUT_DIR / "presets"
 PRESET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="2.0.0")
+app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="3.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -56,28 +56,28 @@ _ENGINE_LOCK = threading.Lock()
 
 MODE_META: Dict[str, Dict[str, Any]] = {
     "quality": {
-        "label": "Quality（双编码器最佳音质）",
-        "encoders": "WavLM-base+ L6 + DistilHuBERT L2",
+        "label": "Quality（v6 双路级联 + 因果精修最佳音质）",
+        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 + v6 CausalKNNMelRefiner",
         "default_chunk_ms": 256,
-        "desc": "双路特征融合 + 基频连续 Soft-kNN，实测盲听清晰度最高（CPU RTF ≈ 0.89）",
+        "desc": "16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos LSGAN 因果精修（盲听通过 3.78–4.35，CPU RTF ≈ 0.90）",
     },
     "balanced": {
-        "label": "Balanced（低延迟均衡）",
-        "encoders": "DistilHuBERT L2",
+        "label": "Balanced（v4 低延迟均衡）",
+        "encoders": "DistilHuBERT L2 (16.54h v4)",
         "default_chunk_ms": 200,
-        "desc": "单路轻量编码器，速度极快且保持良好清晰度（CPU RTF ≈ 0.59）",
+        "desc": "单路轻量因果模型，跨语种自然流畅、速度极快（CPU RTF ≈ 0.56）",
     },
     "fast": {
         "label": "Fast（100ms 极速流式）",
-        "encoders": "DistilHuBERT L2 (stride=2)",
+        "encoders": "DistilHuBERT L2 (16.54h v4, stride=2)",
         "default_chunk_ms": 100,
-        "desc": "100ms 超小分块步长 + 半密度码本，适合低延迟交互（CPU RTF ≈ 0.92）",
+        "desc": "100ms 超小分块步长 + 半密度码本，适合低延迟交互（CPU RTF ≈ 0.85）",
     },
     "multilingual": {
         "label": "Multilingual（147 语种底座）",
-        "encoders": "mHuBERT-147 L6",
+        "encoders": "mHuBERT-147 L6 (16.54h v4)",
         "default_chunk_ms": 200,
-        "desc": "多语种无监督语音底座，天然语言无关（CPU RTF ≈ 0.72）",
+        "desc": "147 语种无监督语音底座，天然语言/方言无关（CPU RTF ≈ 0.74）",
     },
 }
 
