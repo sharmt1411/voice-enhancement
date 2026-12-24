@@ -74,6 +74,8 @@ My Drive/Colab/ (ID: 1DTKAMJ6j-xAwQlmdNxUYAoh2d9ydlSFJ)
     │   ├── larynx_net_dh2.pt       (ID: 1poNOyhCuGR_9ixAS5sdPhafpFOVc4Sf8, 5.1 MB)
     │   └── larynx_net_mh6.pt       (ID: 1rpWxbaQC_8xlEbACrBaDcd0BIVRg941p, 5.1 MB)
     ├── datasets/ (ID: 1xFExBoVrRa4qHpvjmebCbyUFVQE1g0QX)
+    │   ├── eval_real/ (ID: 1OiCENF4EhTTkdS8B1OUcx_1JpUExHSem)       # 真实域外评估音频（严禁进入训练集/码本）
+    │   │   └── 周六 10点41分.mp3 (ID: 1caInWTrDK48akSYYSL0_GhvDfNfWMNik, 92.5 KB)  # ~5.9s 手机实录未见气声，专用于域外泛化评估与盲听验收
     │   ├── raw_clean/ (ID: 1VdoiwA6GyJau94Q-BNUY4pecnEgXawJg)       # 开源干净正常声源（如 AISHELL-3 / LibriTTS 子集）
     │   └── pseudo_whisper/ (ID: 1JwjB2qCmZOfjri8A59YkYYkIFUGyHqzr)  # 合成伪气声配对集（务必用 FLAC + .tar 分片存储）
     └── feats_cache/ (ID: 1afu8lcUm23C5hW8OAKU1U5cDcIvkw2Wa)         # 预提取滑窗 SSL 特征缓存（Colab 重训免重复提特征）
@@ -97,13 +99,16 @@ uv pip install --python /home/antigravity/.venv_larynx/bin/python \
   -r requirements.txt fastapi uvicorn python-multipart pyworld librosa
 ```
 
-### Step 2：从 Google Drive 秒速拉回 245 MB 权重与码本
+### Step 2：从 Google Drive 秒速拉回 245 MB 权重与域外测试音频
 ```bash
 mkdir -p /home/antigravity/sharmt1411/voice-enhancement/checkpoints
 gdrive readonly ls 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws --json | \
   jq -r '.[] | "\(.id) \(.name)"' | while read -r fid fname; do
     gdrive readonly download "$fid" --out "/home/antigravity/sharmt1411/voice-enhancement/checkpoints/$fname"
   done
+# 拉回真实手机实录域外评估音频（严禁用于训练，仅作评估与 Web 测试台样例）
+gdrive readonly download 1caInWTrDK48akSYYSL0_GhvDfNfWMNik \
+  --out "/home/antigravity/sharmt1411/voice-enhancement/dataset/周六 10点41分.mp3"
 ```
 
 ### Step 3：验证真流式引擎（确认 `RTF < 1.0` 且 `diff = 0 smp`）
