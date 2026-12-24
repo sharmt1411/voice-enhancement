@@ -43,10 +43,11 @@
 - **CPU OpenMP 线程硬约束（极其重要）**：
   - 在 4 vCPU KVM 环境下，PyTorch 默认 `num_threads=4` 会触发严重 OpenMP 自旋锁争用（`RTF` 飙升至 `3.5–6.4`）。
   - 训练与启动 Web 服务/推理时必须设置 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`（`StreamingArtificialLarynx` 内部亦按模式自动锁定 `threads=1` 双路并行 / `threads=2` 单路）。
-- **Colab 算力加速与实例释放规范**：
-  - 允许使用 `colab-cli` 或 Google Colab 挂载 Drive 进行 GPU 加速训练（尤其是大规模合成伪气声数据集 Stage 1 预训练 + Stage 2 真实微调）；
-  - **训练完毕后必须立即释放/关闭 Colab 实例**，避免配额持续消耗。
-  - 使用 `uv tool install --with keyrings.alt google-colab-cli`（auth.py / runtime.py），确保 `jupyter-kernel-client==0.9.0`、`websocket-client==1.9.2` 兼容，并且无桌面环境下 `keyring` 能正常持久化 OAuth2 token。
+- **Colab 算力加速与实例释放规范（涉及训练必读）**：
+  - **提前初始化与双步授权（强约定）**：凡涉及 **GPU 训练、大规模伪气声生成/提特征或 Colab 重计算任务**，Agent **必须在开工前提前加载 `colab-operator` 技能并初始化环境**，主动引导用户依次完成**两步浏览器授权**（新会话 VM 均无缓存凭证，且两步必须使用同一个 Google 账号 `tangluyang@foxmail.com`）：
+    1. **Colab CLI OAuth2 授权**：安装 `uv tool install --force --with keyrings.alt google-colab-cli`（可执行文件位于 `/home/antigravity/.local/bin/colab`，无桌面环境下 `keyrings.alt` 自动提供 `PlaintextKeyring` 持久化 token；同时确保 `jupyter-kernel-client==0.9.0`、`websocket-client==1.9.2` 兼容），发起登录并将授权链接发给用户，由用户粘贴返回的 `authorization code` 完成 CLI 登录；
+    2. **Colab 内 Google Drive 挂载授权**：创建 GPU 实例后运行 `BROWSER=/bin/true PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab drivemount -s <name> /content/drive`，将 Drive 授权链接发给用户点击“允许”（无需复制码，用户回复“好了”后发送回车确认）；详细命令与超时重试技巧见下方 **Step 5**。
+  - **强制及时释放实例**：训练或验证完毕后，**必须立即执行 `colab stop -s <name>` 并用 `colab sessions` 复核无残留在线实例**，严禁空跑消耗计算单元。
 - **必须先用真实声学/听觉指标闭环验收**：
   1. **真流式时延**：逐块处理接口必须验证块对齐（`diff = 0 smp`）及端到端 **`RTF < 1.0`**；
   2. **语言无关性**：验证过程不得依赖文本转写纠正或语言特定分词规则；
@@ -131,12 +132,59 @@ chmod +x /home/antigravity/.local/bin/cloudflared
 /home/antigravity/.local/bin/cloudflared tunnel --url http://127.0.0.1:8000 --protocol http2 --no-autoupdate
 ```
 
-### Step 5（可选）：在 Google Colab GPU 上直接挂载复用
-```python
-from google.colab import drive
-drive.mount('/content/drive')
+### Step 5（涉及训练必须前置执行）：初始化 Colab GPU 与 Google Drive 双步授权
+
+> 已实测跑通（`google-colab-cli==0.8.1` + `keyrings-alt==5.0.2` + `Tesla T4 15360 MiB` + `/content/drive/MyDrive/Colab/voice-enhancement`）。
+> 只要任务涉及训练/特征提取，Agent 应先加载 `colab-operator` 技能，并按以下 4 步配合用户完成授权与连通验证：
+
+#### 5.1 安装 `google-colab-cli` 并完成第 1 步授权（Colab CLI OAuth2）
+```bash
+# 1) 安装 CLI（含 keyrings.alt，无桌面环境下自动启用 PlaintextKeyring 持久化 token）
+uv tool install --force --with keyrings.alt google-colab-cli
+export PATH="/home/antigravity/.local/bin:$PATH"
+
+# 2) 发起后台 OAuth2 登录（会打印 https://accounts.google.com/o/oauth2/auth?... 链接并等待输入 code）
+PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab sessions
+# -> Agent 从任务日志取出链接发给用户；用户使用 tangluyang@foxmail.com 授权后复制 authorization code；
+# -> Agent 通过 manage_task(send_input) 将 code + 换行写入后台进程，完成后即持久化在当前会话 VM。
+
+# 3) 校验登录身份（应显示 Email: tangluyang@foxmail.com）
+colab whoami
+```
+
+#### 5.2 启动 GPU 实例并完成第 2 步授权（Colab 挂载 Google Drive）
+```bash
+# 1) 启动 T4 GPU 实例（也可按账号配额选用 L4 / A100）
+colab new -s train-t4 --gpu T4
+
+# 2) 挂载 Google Drive（加 BROWSER=/bin/true 避免无桌面环境下拉起 Chrome 报 D-Bus 噪音）
+BROWSER=/bin/true PYTHONUNBUFFERED=1 /home/antigravity/.local/bin/colab drivemount -s train-t4 /content/drive
+# -> 若首次挂载，日志会打印 authorize-for-drive-credentials-ephem 链接并停在 "Press Enter after you have granted access..."；
+# -> Agent 将链接发给用户，用户用同一账号（tangluyang@foxmail.com）点允许（无需复制码，回复“好了”即可）；
+# -> Agent 通过 manage_task(send_input) 发送换行符 \n 完成凭据下发与挂载。
+#
+# ⚠️ 120s 超时速通技巧：drive.mount 默认 timeout_ms=120000（2 分钟）。若用户超过 2 分钟才点完确认，
+#    日志会出现 "Credentials propagated. Resuming mount..." 后报 ValueError: mount failed，
+#    此时凭据其实已经下发成功——直接重跑一次 `BROWSER=/bin/true colab drivemount -s train-t4 /content/drive`
+#    即可免二次浏览器授权、~15 秒内直接 "Mounted at /content/drive"。
+```
+
+#### 5.3 验证 GPU 与共享 Drive 目录可读
+```bash
+cat <<'EOF' | colab exec -s train-t4
+import os, torch
 DRIVE_ROOT = '/content/drive/MyDrive/Colab/voice-enhancement'
+print('GPU:', torch.cuda.get_device_name(0), 'CUDA:', torch.cuda.is_available())
+print('DRIVE_ROOT contents:', sorted(os.listdir(DRIVE_ROOT)))
 # 权重目录:   f'{DRIVE_ROOT}/checkpoints'
 # 合成数据集: f'{DRIVE_ROOT}/datasets/pseudo_whisper'
 # 特征缓存:   f'{DRIVE_ROOT}/feats_cache'
+EOF
 ```
+
+#### 5.4 训练/验证完毕立即释放实例（严禁遗漏）
+```bash
+colab stop -s train-t4
+colab sessions   # 必须确认输出: [colab] No active sessions found on server.
+```
+
