@@ -84,12 +84,14 @@ MODE_META: Dict[str, Dict[str, Any]] = {
 
 def _ensure_pair3_clip() -> tuple[Optional[Path], Optional[Path]]:
     """Create a 10s held-out clip from pair 3 on demand for fast web testing."""
+    out_b = PRESET_CACHE_DIR / "pair3_breath_10s.wav"
+    out_n = PRESET_CACHE_DIR / "pair3_normal_10s.wav"
+    if out_b.exists():
+        return out_b, (out_n if out_n.exists() else None)
     src_b = REPO_ROOT / "dataset" / "aidataset" / "audio_breath_3.wav"
     src_n = REPO_ROOT / "dataset" / "aidataset" / "audio_normal_3.wav"
     if not src_b.exists():
         return None, None
-    out_b = PRESET_CACHE_DIR / "pair3_breath_10s.wav"
-    out_n = PRESET_CACHE_DIR / "pair3_normal_10s.wav"
     if not out_b.exists():
         info = sf.info(str(src_b))
         start = int(info.samplerate * 2.0)
