@@ -3,6 +3,7 @@
     activeTab: "presets",
     presets: [],
     modes: {},
+    voices: {},
     selectedPresetId: null,
     uploadedFile: null,
     recordedBlob: null,
@@ -26,6 +27,8 @@
     recordBtnText: document.getElementById("recordBtnText"),
     recordStatus: document.getElementById("recordStatus"),
     recordPreview: document.getElementById("recordPreview"),
+    voiceSelect: document.getElementById("voiceSelect"),
+    voiceDesc: document.getElementById("voiceDesc"),
     modeSelect: document.getElementById("modeSelect"),
     modeDesc: document.getElementById("modeDesc"),
     chunkPills: document.getElementById("chunkPills"),
@@ -90,6 +93,16 @@
   el.chunkPills.querySelectorAll(".chunk-pill").forEach((btn) => {
     btn.addEventListener("click", () => setChunkMs(Number(btn.dataset.ms)));
   });
+
+  // Voice change
+  if (el.voiceSelect) {
+    el.voiceSelect.addEventListener("change", () => {
+      const meta = state.voices[el.voiceSelect.value];
+      if (meta && el.voiceDesc) {
+        el.voiceDesc.textContent = meta.desc;
+      }
+    });
+  }
 
   // Mode change
   el.modeSelect.addEventListener("change", () => {
@@ -348,8 +361,9 @@
     el.mSampleDiff.textContent = `${m.sample_diff} smp`;
 
     el.stageTitle.textContent = run.source_name;
-    el.stageSub.textContent = `${m.mode_label} · ${m.encoders} · 总耗时 ${(m.wall_ms / 1000).toFixed(2)} s`;
-    el.outBadge.textContent = `mode=${m.mode} · chunk=${m.chunk_ms}ms · RTF=${m.rtf.toFixed(3)}`;
+    const vText = m.voice_label || m.voice || "studio_female";
+    el.stageSub.textContent = `${vText} · ${m.mode_label} · 总耗时 ${(m.wall_ms / 1000).toFixed(2)} s`;
+    el.outBadge.textContent = `voice=${m.voice || "studio_female"} · mode=${m.mode} · chunk=${m.chunk_ms}ms · RTF=${m.rtf.toFixed(3)}`;
 
     el.emptyStage.style.display = "none";
     el.tracksContainer.style.display = "block";
@@ -362,7 +376,7 @@
     clearCanvas(el.waveOut);
 
     el.downloadBtn.href = `${run.output_url}?download=1`;
-    el.downloadBtn.download = `larynx_${m.mode}_${run.run_id}.wav`;
+    el.downloadBtn.download = `larynx_${m.voice || "v8"}_${m.mode}_${run.run_id}.wav`;
     el.downloadBtn.style.display = "inline-block";
 
     loadTrack(runId, run.input_url, el.audioIn, el.waveIn, "#c84b31");
@@ -390,9 +404,10 @@
     state.history.forEach((run) => {
       const row = document.createElement("div");
       row.className = "history-row" + (run.run_id === state.activeRunId ? " active" : "");
+      const vTag = run.metrics.voice === "warm_male" ? "男声" : "女声";
       row.innerHTML = `
         <div class="history-main">${run.source_name}</div>
-        <div class="history-meta">${run.metrics.mode} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
+        <div class="history-meta">${vTag} · ${run.metrics.mode} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
       `;
       row.addEventListener("click", () => renderRun(run));
       el.historyList.appendChild(row);
@@ -416,8 +431,10 @@
   // Convert
   el.convertBtn.addEventListener("click", async () => {
     showError("");
+    const voiceVal = el.voiceSelect ? el.voiceSelect.value : "studio_female";
     const form = new FormData();
     form.append("mode", el.modeSelect.value);
+    form.append("voice", voiceVal);
     form.append("chunk_ms", String(state.chunkMs));
 
     if (state.activeTab === "presets") {
@@ -450,6 +467,7 @@
         const qs = new URLSearchParams({
           preset_id: state.selectedPresetId,
           mode: el.modeSelect.value,
+          voice: voiceVal,
           chunk_ms: String(state.chunkMs),
         });
         res = await fetch(`/api/convert_preset?${qs.toString()}`);
@@ -485,6 +503,7 @@
       const data = await res.json();
       state.presets = data.presets || [];
       state.modes = data.modes || {};
+      state.voices = data.voices || {};
 
       el.presetList.innerHTML = "";
       state.presets.forEach((p, idx) => {

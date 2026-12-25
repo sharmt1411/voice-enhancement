@@ -132,13 +132,19 @@ class _TruncatedEncoder:
 
 class StreamingArtificialLarynx:
     """
-    True chunk-by-chunk causal/low-latency streaming Software Artificial Larynx.
+    True chunk-by-chunk causal/low-latency streaming Software Artificial Larynx (v8/v6/v4 + v2 fallback).
 
-    Automatically uses v6/v4 16.54h-trained checkpoints (`larynx_v4_*` + `larynx_v6_refiner_*`)
-    when present in `ckpt_dir`, falling back seamlessly to legacy v2 checkpoints otherwise.
+    Automatically uses v8 Perceptual-WavLM Refiner + multi-voice studio codebooks when present
+    in `ckpt_dir`, falling back seamlessly to v6/v4 or legacy v2 checkpoints otherwise.
+
+    Supported target voices (v8/v4):
+      - "studio_female": Pure real-human AISHELL-3 studio female (`SSB0005`, ZERO `aidataset` on output,
+                         Round 5 blind-eval champion 3.82/5.0, +0.76 over v6 across 5 benchmarks).
+      - "warm_male"    : Warm natural male (`aidataset` codebook + v8 Perceptual-WavLM Refiner,
+                         Round 5 blind-eval 3.38/5.0, +0.32 over v6 across all 5 benchmarks).
 
     Usage (live microphone / streaming socket):
-        larynx = StreamingArtificialLarynx(mode="quality")
+        larynx = StreamingArtificialLarynx(mode="quality", voice="studio_female")
         larynx.reset()
         for chunk_24k in mic_stream:
             out_chunk = larynx.process_chunk(chunk_24k)
@@ -147,7 +153,33 @@ class StreamingArtificialLarynx:
         play(tail)
     """
 
-    # v6/v4 production mode specifications (trained on 16.54h pseudo_whisper_v1 + real aidataset)
+    VOICE_SPECS = {
+        "studio_female": {
+            "label": "纯录音棚清亮女声 (SSB0005 · v8 感知精修)",
+            "cb_meta": "larynx_v8_cb_meta_studio_female.pt",
+            "cb_prefix": "larynx_v8_cb_studio_female",
+            "refiner_files": ("larynx_v8_refiner_studio_female.pt",),
+            "encoders_supported": ("wlbp6", "dh2"),
+            "k": 20,
+            "tau": 0.065,
+            "air_eq_db": 0.6,
+        },
+        "warm_male": {
+            "label": "温润自然男声 (v8 感知精修)",
+            "cb_meta": "larynx_v4_cb_meta_aidataset.pt",
+            "cb_prefix": "larynx_v4_cb_aidataset",
+            "refiner_files": (
+                "larynx_v8_refiner_warm_male.pt",
+                "larynx_v6_refiner_aidataset_male.pt",
+            ),
+            "encoders_supported": ("wlbp6", "dh2", "mh6"),
+            "k": 20,
+            "tau": 0.065,
+            "air_eq_db": 1.2,
+        },
+    }
+
+    # v8/v6/v4 production mode specifications (trained on 16.54h pseudo_whisper_v1 + real aidataset)
     V4_MODE_SPECS = {
         "quality": {
             "encoders": ["wlbp6", "dh2"],
@@ -158,10 +190,10 @@ class StreamingArtificialLarynx:
             "prev_f0_lam": 0.55,
             "fwd_bonus": 0.04,
             "cascade_k": 1536,
-            "k": 24,
-            "tau": 0.07,
-            "default_stride": 1,  # v4 codebook is already compact 25,001f
-            "refiner_file": "larynx_v6_refiner_aidataset_male.pt",
+            "k": 20,
+            "tau": 0.065,
+            "default_stride": 1,
+            "supports_refiner": True,
             "air_eq_db": 1.2,
         },
         "balanced": {
@@ -176,7 +208,7 @@ class StreamingArtificialLarynx:
             "k": 20,
             "tau": 0.065,
             "default_stride": 1,
-            "refiner_file": None,
+            "supports_refiner": False,
             "air_eq_db": 1.2,
         },
         "fast": {
@@ -190,8 +222,8 @@ class StreamingArtificialLarynx:
             "cascade_k": 0,
             "k": 16,
             "tau": 0.065,
-            "default_stride": 2,  # 12,501f for ultra-fast 100ms chunks
-            "refiner_file": None,
+            "default_stride": 2,
+            "supports_refiner": False,
             "air_eq_db": 1.2,
         },
         "multilingual": {
@@ -206,7 +238,7 @@ class StreamingArtificialLarynx:
             "k": 20,
             "tau": 0.065,
             "default_stride": 1,
-            "refiner_file": None,
+            "supports_refiner": False,
             "air_eq_db": 1.2,
         },
     }
@@ -255,9 +287,123 @@ class StreamingArtificialLarynx:
         },
     }
 
+    def _voice_files_ready(self, voice_name: str, encoders: List[str]) -> bool:
+        vspec = self.VOICE_SPECS.get(voice_name)
+        if not vspec:
+            return False
+        if not all(en in vspec["encoders_supported"] for en in encoders):
+            return False
+        if not os.path.exists(os.path.join(self.ckpt_dir, vspec["cb_meta"])):
+            return False
+        return all(
+            os.path.exists(os.path.join(self.ckpt_dir, f"{vspec['cb_prefix']}_{en}.pt"))
+            for en in encoders
+        )
+
+    def _build_post_sos(self, air_eq_db: float) -> np.ndarray:
+        hp_sos = butter(2, 45, btype="highpass", fs=SR, output="sos")
+        if air_eq_db != 0.0:
+            return np.vstack([hp_sos, _high_shelf_sos(SR, 2800.0, air_eq_db)])
+        return hp_sos
+
+    def _load_voice_pack(self, voice_name: str) -> dict:
+        if voice_name in self._voice_cache:
+            return self._voice_cache[voice_name]
+        vspec = self.VOICE_SPECS[voice_name]
+        cb_meta = torch.load(
+            os.path.join(self.ckpt_dir, vspec["cb_meta"]),
+            map_location="cpu",
+            weights_only=False,
+        )
+        stride = self.codebook_stride
+        cb_mels = cb_meta["mels"][::stride].float().contiguous().to(self.device)
+        cb_lf0 = cb_meta["lf0"][::stride].float().contiguous().to(self.device)
+        cb_uv = cb_meta["uv"][::stride].float().contiguous().to(self.device)
+        f0_mu, f0_sd = float(cb_meta["f0_mu"]), float(cb_meta["f0_sd"])
+
+        cb_feats: Dict[str, torch.Tensor] = {}
+        for name in self.enc_names:
+            cf_d = torch.load(
+                os.path.join(self.ckpt_dir, f"{vspec['cb_prefix']}_{name}.pt"),
+                map_location="cpu",
+                weights_only=False,
+            )
+            cf = cf_d["feats"][::stride].float().contiguous().to(self.device)
+            cb_feats[name] = F.normalize(cf, p=2, dim=-1)
+
+        refiner = None
+        refiner_version = None
+        if self._use_refiner and self._supports_refiner:
+            for rf in vspec["refiner_files"]:
+                rpath = os.path.join(self.ckpt_dir, rf)
+                if os.path.exists(rpath):
+                    rck = torch.load(rpath, map_location="cpu", weights_only=False)
+                    rcfg = rck["model_cfg"]
+                    refiner = CausalKNNMelRefiner(
+                        ssl_dim=rcfg["ssl_dim"],
+                        mel_dim=rcfg["mel_dim"],
+                        ssl_proj_dim=rcfg["ssl_proj_dim"],
+                        hid=rcfg["hid"],
+                        dilations=tuple(rcfg["dilations"]),
+                        drop=0.0,
+                    ).to(self.device)
+                    refiner.load_state_dict({k_: v_.float() for k_, v_ in rck["state"].items()})
+                    refiner.eval()
+                    refiner_version = "v8" if "v8" in rf else "v6"
+                    break
+
+        pack = {
+            "voice": voice_name,
+            "cb_mels": cb_mels,
+            "cb_lf0": cb_lf0,
+            "cb_uv": cb_uv,
+            "cb_feats": cb_feats,
+            "f0_mu": f0_mu,
+            "f0_sd": f0_sd,
+            "refiner": refiner,
+            "refiner_version": refiner_version,
+            "air_eq_db": vspec["air_eq_db"],
+            "k": vspec["k"],
+            "tau": vspec["tau"],
+        }
+        self._voice_cache[voice_name] = pack
+        return pack
+
+    def set_voice(self, voice: str) -> str:
+        """
+        Switch target speaker codebook & matching v8/v6 refiner in-place without reloading
+        SSL encoders or Vocos (~5ms when cached). Returns the effective voice name.
+        """
+        if not self._is_v4:
+            return self.voice
+        target = voice if self._voice_files_ready(voice, self.enc_names) else (
+            "warm_male" if self._voice_files_ready("warm_male", self.enc_names) else "studio_female"
+        )
+        if not self._voice_files_ready(target, self.enc_names):
+            raise FileNotFoundError(f"No compatible voice codebook found for mode='{self.mode}', voice='{voice}'.")
+        pack = self._load_voice_pack(target)
+        self.voice = target
+        self.cb_mels = pack["cb_mels"]
+        self.cb_lf0 = pack["cb_lf0"]
+        self.cb_uv = pack["cb_uv"]
+        self.cb_feats = pack["cb_feats"]
+        self.f0_stats = {n: (pack["f0_mu"], pack["f0_sd"]) for n in self.enc_names}
+        self.refiner = pack["refiner"]
+        self.engine_version = pack["refiner_version"] or ("v8" if target == "studio_female" else "v4")
+        if self._k_override is None:
+            self.k = pack["k"] if self.mode != "fast" else self._base_spec["k"]
+        if self._tau_override is None:
+            self.tau = pack["tau"]
+        if self._air_eq_override is None:
+            self.air_eq_db = pack["air_eq_db"]
+            self._post_sos = self._build_post_sos(self.air_eq_db)
+        self.reset()
+        return self.voice
+
     def __init__(
         self,
         mode: str = "quality",
+        voice: str = "studio_female",
         ckpt_dir: Optional[str] = None,
         codebook_stride: Optional[int] = None,
         k: Optional[int] = None,
@@ -278,7 +424,7 @@ class StreamingArtificialLarynx:
         gate_floor: float = 0.012,
         num_threads: Optional[int] = None,
         vocos_threads: Optional[int] = None,
-        parallel_encoders: bool = True,
+        parallel_encoders: bool = False,
         device: Optional[str] = None,
     ):
         if mode not in self.MODE_SPECS:
@@ -286,28 +432,45 @@ class StreamingArtificialLarynx:
         self.mode = mode
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.ckpt_dir = ckpt_dir or DEFAULT_CKPT_DIR
+        self._use_refiner = use_refiner
+        self._k_override = k
+        self._tau_override = tau
+        self._air_eq_override = air_eq_db
+        self._voice_cache: Dict[str, dict] = {}
 
-        # Auto-detect v4/v6 checkpoints vs legacy v2 checkpoints
-        v4_meta_path = os.path.join(self.ckpt_dir, "larynx_v4_cb_meta_aidataset.pt")
+        # Auto-detect v8/v6/v4 checkpoints vs legacy v2 checkpoints
         v4_spec = self.V4_MODE_SPECS[mode]
-        v4_ready = os.path.exists(v4_meta_path) and all(
+        nets_ready = all(
             os.path.exists(os.path.join(self.ckpt_dir, nf))
-            and os.path.exists(os.path.join(self.ckpt_dir, f"larynx_v4_cb_aidataset_{en}.pt"))
-            for nf, en in zip(v4_spec["net_files"], v4_spec["encoders"])
+            for nf in v4_spec["net_files"]
         )
-        self.engine_version = "v6" if (v4_ready and use_refiner and v4_spec.get("refiner_file")) else ("v4" if v4_ready else "v2")
+        chosen_voice = voice if self._voice_files_ready(voice, v4_spec["encoders"]) else (
+            "warm_male" if self._voice_files_ready("warm_male", v4_spec["encoders"]) else "studio_female"
+        )
+        v4_ready = nets_ready and self._voice_files_ready(chosen_voice, v4_spec["encoders"])
+        self._is_v4 = v4_ready
+        self._supports_refiner = bool(v4_spec.get("supports_refiner", False)) if v4_ready else False
+        self.voice = chosen_voice if v4_ready else "legacy_v2"
+        self.engine_version = "v8" if v4_ready else "v2"
         spec = v4_spec if v4_ready else self.MODE_SPECS[mode]
+        self._base_spec = spec
 
         if codebook_stride is None:
             codebook_stride = spec["default_stride"]
         self.codebook_stride = codebook_stride
 
-        # Small-core CPU friendly threading (avoids OpenMP spinlock contention observed at nt=4).
+        # Small-core KVM friendly threading: sequential intra-op threads with 1-core headroom
+        # avoids dual-pool OpenMP spinlock contention and yields ~25% faster CPU RTF (~0.85)
+        # with bit-for-bit identical output.
         self.parallel_encoders = parallel_encoders and len(spec["encoders"]) > 1
+        n_cpu = os.cpu_count() or 2
         if num_threads is None:
-            num_threads = 1 if self.parallel_encoders else 2
+            if self.parallel_encoders:
+                num_threads = 1
+            else:
+                num_threads = min(3, max(1, n_cpu - 1)) if n_cpu >= 4 else max(1, n_cpu)
         if vocos_threads is None:
-            vocos_threads = 2 if self.device == "cpu" else num_threads
+            vocos_threads = num_threads if not self.parallel_encoders else min(2, n_cpu)
         if self.device == "cpu":
             torch.set_num_threads(num_threads)
         self.num_threads = num_threads
@@ -338,21 +501,17 @@ class StreamingArtificialLarynx:
         self._fade_in = win[: self.ola_samples]
         self._fade_out = win[self.ola_samples :]
 
-        # Causal silence gate + 45Hz high-pass + optional gentle +1.2dB @ 2.8kHz presence/air high-shelf EQ
+        # Causal silence gate + 45Hz high-pass + optional gentle @ 2.8kHz presence/air high-shelf EQ
         self.gate_thr_lo = gate_thr_lo
         self.gate_thr_hi = gate_thr_hi
         self.gate_floor = gate_floor
-        hp_sos = butter(2, 45, btype="highpass", fs=SR, output="sos")
-        if self.air_eq_db != 0.0:
-            self._post_sos = np.vstack([hp_sos, _high_shelf_sos(SR, 2800.0, self.air_eq_db)])
-        else:
-            self._post_sos = hp_sos
+        self._post_sos = self._build_post_sos(self.air_eq_db)
         self._resampler_24_to_16 = torchaudio.transforms.Resample(SR, SR_SSL).to(self.device)
 
         print(
-            f"[ArtificialLarynx/{self.engine_version}] Loading mode='{mode}' encoders={self.enc_names} "
-            f"L={left_ctx_ms}ms R={right_ctx_ms}ms cb_stride={codebook_stride} "
-            f"threads={num_threads}/{vocos_threads} device={self.device}..."
+            f"[ArtificialLarynx/{self.engine_version}] Loading mode='{mode}' voice='{self.voice}' "
+            f"encoders={self.enc_names} L={left_ctx_ms}ms R={right_ctx_ms}ms "
+            f"cb_stride={codebook_stride} threads={num_threads}/{vocos_threads} device={self.device}..."
         )
 
         self.encoders: Dict[str, _TruncatedEncoder] = {}
@@ -361,15 +520,8 @@ class StreamingArtificialLarynx:
         self.f0_stats: Dict[str, Tuple[float, float]] = {}
         self.feat_hist_len = 40
         self.refiner: Optional[CausalKNNMelRefiner] = None
-        self._is_v4 = v4_ready
 
         if v4_ready:
-            cb_meta = torch.load(v4_meta_path, map_location="cpu", weights_only=False)
-            self.cb_mels = cb_meta["mels"][::codebook_stride].float().contiguous().to(self.device)
-            self.cb_lf0 = cb_meta["lf0"][::codebook_stride].float().contiguous().to(self.device)
-            self.cb_uv = cb_meta["uv"][::codebook_stride].float().contiguous().to(self.device)
-            f0_mu, f0_sd = float(cb_meta["f0_mu"]), float(cb_meta["f0_sd"])
-
             for name, nf in zip(self.enc_names, spec["net_files"]):
                 self.encoders[name] = _TruncatedEncoder(name, self.device)
                 ck = torch.load(os.path.join(self.ckpt_dir, nf), map_location="cpu", weights_only=False)
@@ -383,37 +535,12 @@ class StreamingArtificialLarynx:
                 net.load_state_dict({k_: v_.float() for k_, v_ in ck["state"].items()})
                 net.eval()
                 self.translators[name] = net
-                self.f0_stats[name] = (f0_mu, f0_sd)
-
-                cf_d = torch.load(
-                    os.path.join(self.ckpt_dir, f"larynx_v4_cb_aidataset_{name}.pt"),
-                    map_location="cpu",
-                    weights_only=False,
-                )
-                cf = cf_d["feats"][::codebook_stride].float().contiguous().to(self.device)
-                self.cb_feats[name] = F.normalize(cf, p=2, dim=-1)
-
-            rfile = spec.get("refiner_file") if use_refiner else None
-            if rfile is not None:
-                rpath = os.path.join(self.ckpt_dir, rfile)
-                if os.path.exists(rpath):
-                    rck = torch.load(rpath, map_location="cpu", weights_only=False)
-                    rcfg = rck["model_cfg"]
-                    self.refiner = CausalKNNMelRefiner(
-                        ssl_dim=rcfg["ssl_dim"],
-                        mel_dim=rcfg["mel_dim"],
-                        ssl_proj_dim=rcfg["ssl_proj_dim"],
-                        hid=rcfg["hid"],
-                        dilations=tuple(rcfg["dilations"]),
-                        drop=0.0,
-                    ).to(self.device)
-                    self.refiner.load_state_dict({k_: v_.float() for k_, v_ in rck["state"].items()})
-                    self.refiner.eval()
+            self.set_voice(chosen_voice)
         else:
             cb_meta_path = os.path.join(self.ckpt_dir, "larynx_codebook_meta.pt")
             if not os.path.exists(cb_meta_path):
                 raise FileNotFoundError(
-                    f"Missing v4 ({v4_meta_path}) and v2 ({cb_meta_path}) checkpoints."
+                    f"Missing v8/v4 and v2 ({cb_meta_path}) checkpoints in {self.ckpt_dir}."
                 )
             cb_meta = torch.load(cb_meta_path, map_location="cpu", weights_only=False)
             self.cb_mels = cb_meta["mels"][::codebook_stride].float().contiguous().to(self.device)
@@ -445,18 +572,18 @@ class StreamingArtificialLarynx:
                     cf = cf["feats"]
                 cf = cf[::codebook_stride].float().contiguous().to(self.device)
                 self.cb_feats[name] = F.normalize(cf, p=2, dim=-1)
+            self.reset()
 
         self._fast_enc_idx = self.enc_names.index("dh2") if "dh2" in self.enc_names else len(self.enc_names) - 1
         self.vocos = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(self.device)
         self.vocos.eval()
 
         self._executor = ThreadPoolExecutor(max_workers=len(self.enc_names)) if self.parallel_encoders else None
-        self.reset()
         print(
-            f"[ArtificialLarynx/{self.engine_version}] Ready! Codebook={self.cb_mels.shape[0]} frames, "
-            f"refiner={self.refiner is not None}, cascade={self.cascade_k}, "
-            f"air_eq={self.air_eq_db:+.1f}dB, SSL_R={self.right_ctx_frames}f, "
-            f"Vocos OLA={self.vocos_ola}f RLA={self.vocos_rla}f."
+            f"[ArtificialLarynx/{self.engine_version}] Ready! voice='{self.voice}' "
+            f"Codebook={self.cb_mels.shape[0]} frames, refiner={self.refiner is not None}, "
+            f"cascade={self.cascade_k}, air_eq={self.air_eq_db:+.1f}dB, "
+            f"SSL_R={self.right_ctx_frames}f, Vocos OLA={self.vocos_ola}f RLA={self.vocos_rla}f."
         )
 
     def reset(self) -> None:
@@ -851,7 +978,8 @@ class StreamingArtificialLarynx:
         rtf = total_time / max(dur_s, 1e-4)
         avg_lat = float(np.mean(latencies)) if latencies else 0.0
         print(
-            f"[ArtificialLarynx/{self.engine_version}] mode={self.mode} cb_stride={self.codebook_stride} chunk={chunk_len_ms}ms | "
+            f"[ArtificialLarynx/{self.engine_version}] mode={self.mode} voice={self.voice} "
+            f"cb_stride={self.codebook_stride} chunk={chunk_len_ms}ms | "
             f"in={dur_s:.2f}s out={len(full_out)/SR:.2f}s | wall={total_time:.2f}s | "
             f"RTF={rtf:.3f} | avg_chunk={avg_lat:.1f}ms"
         )

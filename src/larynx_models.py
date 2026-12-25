@@ -716,5 +716,221 @@ class CausalKNNMelRefiner(nn.Module):
         return out
 
 
+class WavLMVocosDecoder(nn.Module):
+    """
+    Direct 24kHz Neural Vocoder from Clean WavLM-L6 + Continuous Harmonic F0/UV (v7).
+
+    Eliminates the lossy Soft-kNN Mel-averaging bottleneck completely:
+      - `mel_adapter`: strictly causal ConvNet predicting auxiliary 100-bin Mel `mel_aux`
+        to anchor `vocos.backbone.embed(mel_aux)` on Vocos's pretrained studio manifold.
+      - `feat_bypass`: zero-initialized causal residual projection injecting uncompressed
+        768-d WavLM-L6 phonetic/timbre detail + 12-d glottal F0/UV harmonic excitation
+        directly into Vocos's 512-d ConvNeXt backbone.
+      - `vocos.backbone + vocos.head`: pretrained `charactr/vocos-mel-24khz` fine-tuned
+        jointly with MR-STFT + Waveform-Mel + MPD/MRD LSGAN + Frozen-WavLM Round-Trip Loss.
+
+    Runs in ~20 ms per 256 ms chunk on CPU (identical chunked Hann OLA streaming to Vocos).
+    """
+
+    def __init__(
+        self,
+        vocos_model: nn.Module,
+        wavlm_dim: int = 768,
+        hid: int = 256,
+        mel_dim: int = 100,
+        vocos_dim: int = 512,
+        dilations=(1, 2, 4),
+        drop: float = 0.05,
+    ):
+        super().__init__()
+        self.wavlm_dim = wavlm_dim
+        self.hid = hid
+        self.mel_dim = mel_dim
+        self.vocos_dim = vocos_dim
+        self.dilations = tuple(dilations)
+
+        self.register_buffer(
+            "f0_freqs",
+            torch.tensor([1.0, 2.0, 4.0, 8.0], dtype=torch.float32) * 3.141592653589793,
+            persistent=False,
+        )
+        # Input: wavlm (768) + harmonic F0/UV source (12) = 780
+        self.in_norm = ChannelLayerNorm(wavlm_dim)
+        self.in_conv = nn.Conv1d(wavlm_dim + 12, hid, 1)
+        self.blocks = nn.ModuleList(
+            [CausalGatedBlockLN(hid, k=3, d=d, drop=drop) for d in self.dilations]
+        )
+        self.out_norm = ChannelLayerNorm(hid)
+        self.mel_head = nn.Sequential(
+            nn.GELU(),
+            nn.Conv1d(hid, hid, 1),
+            nn.GELU(),
+            nn.Conv1d(hid, mel_dim, 1),
+        )
+        # Zero-init direct 512-d bypass into Vocos backbone so epoch 0 starts cleanly on pretrained Vocos!
+        self.feat_bypass = nn.Sequential(
+            nn.GELU(),
+            nn.Conv1d(hid, vocos_dim, 1),
+        )
+        nn.init.zeros_(self.feat_bypass[-1].weight)
+        nn.init.zeros_(self.feat_bypass[-1].bias)
+
+        # Keep Vocos backbone + ISTFTHead directly as submodules
+        self.backbone = vocos_model.backbone
+        self.head = vocos_model.head
+
+    def _encode_source(self, lf0_abs: torch.Tensor, uv_prob: torch.Tensor) -> torch.Tensor:
+        # lf0_abs, uv_prob: [B, T] -> [B, 12, T]
+        z = (lf0_abs - 4.85) / 0.45
+        ang = z.unsqueeze(-1) * self.f0_freqs.view(1, 1, -1)
+        u = uv_prob.unsqueeze(-1)
+        dlf0 = torch.zeros_like(lf0_abs)
+        if lf0_abs.shape[1] > 1:
+            dlf0[:, 1:] = torch.clamp((lf0_abs[:, 1:] - lf0_abs[:, :-1]) * 10.0, -2.0, 2.0)
+        voiced_flag = (uv_prob > 0.5).to(lf0_abs.dtype).unsqueeze(-1)
+        return torch.cat(
+            [
+                torch.sin(ang) * u,
+                torch.cos(ang) * u,
+                (z * uv_prob).unsqueeze(-1),
+                u,
+                (dlf0 * uv_prob).unsqueeze(-1),
+                voiced_flag,
+            ],
+            dim=-1,
+        ).transpose(1, 2)  # [B, 12, T]
+
+    def forward(
+        self,
+        wavlm: torch.Tensor,
+        lf0_abs: torch.Tensor,
+        uv_prob: torch.Tensor,
+        return_mel: bool = False,
+    ):
+        """
+        wavlm:   [B, T, 768]
+        lf0_abs: [B, T] in log(Hz)
+        uv_prob: [B, T] in [0, 1]
+        Returns: wav [B, (T-1)*256] (and optionally mel_aux [B, T, 100])
+        """
+        w_t = self.in_norm(wavlm.transpose(1, 2))  # [B, 768, T]
+        src = self._encode_source(lf0_abs, uv_prob)  # [B, 12, T]
+        h = self.in_conv(torch.cat([w_t, src], dim=1))
+        for blk in self.blocks:
+            h, _ = blk(h, None)
+        h = self.out_norm(h)
+
+        mel_aux = self.mel_head(h)  # [B, 100, T]
+        h_bypass = self.feat_bypass(h)  # [B, 512, T]
+
+        # Run Vocos backbone with direct 512-d residual injection
+        x = self.backbone.embed(mel_aux.float()) + h_bypass.float()
+        x = self.backbone.norm(x.transpose(1, 2))
+        x = x.transpose(1, 2)
+        for blk in self.backbone.convnext:
+            x = blk(x)
+        x = self.backbone.final_layer_norm(x.transpose(1, 2))
+        wav = self.head(x)
+        if return_mel:
+            return wav, mel_aux.transpose(1, 2)
+        return wav
+
+    def decode_bridge_state_dict(self) -> dict:
+        """Compact state dict (bridge + fine-tuned Vocos backbone/head) in fp16."""
+        return {k: v.detach().cpu().half() for k, v in self.state_dict().items()}
+
+
+class CausalStudioTranslator(nn.Module):
+    """
+    Zero-kNN Strictly-Causal End-to-End Dual-SSL -> Studio WavLM-L6 + Prosody Translator (v7-B).
+
+    Takes sliding-window dual whisper SSL `[w_wlbp6, w_dh2]` (1536-d) + discrete target
+    studio speaker ID (`tw_male`, `tw_female`, `SSB0005`, `expr_ex01`) -> predicts continuous
+    studio-target `WavLM-L6` features + expressive `(lf0_z, uv_logit, energy)` with ZERO
+    frame-by-frame kNN stitching! Trained end-to-end directly through `WavLMVocosDecoder`.
+    """
+
+    def __init__(
+        self,
+        in_dim: int = 1536,
+        out_dim: int = 768,
+        num_speakers: int = 4,
+        spk_dim: int = 128,
+        hid: int = 320,
+        dilations=(1, 2, 4, 8, 1, 2, 4),
+        drop: float = 0.10,
+    ):
+        super().__init__()
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.num_speakers = num_speakers
+        self.spk_dim = spk_dim
+        self.hid = hid
+        self.dilations = tuple(dilations)
+
+        self.spk_table = nn.Embedding(num_speakers, spk_dim)
+        # Speaker-invariant phonetic encoder (first 4 blocks, NO speaker FiLM -> universal content!)
+        self.in_conv = nn.Conv1d(in_dim, hid, 1)
+        self.enc_blocks = nn.ModuleList(
+            [CausalGatedBlockLN(hid, k=3, d=d, drop=drop) for d in self.dilations[:4]]
+        )
+        # Prosody heads from speaker-invariant phonetic hidden state
+        self.p_norm = ChannelLayerNorm(hid)
+        self.f0_head = nn.Sequential(nn.GELU(), nn.Conv1d(hid, 1, 1))
+        self.uv_head = nn.Sequential(nn.GELU(), nn.Conv1d(hid, 1, 1))
+        self.en_head = nn.Sequential(nn.GELU(), nn.Conv1d(hid, 1, 1))
+
+        # Studio speaker-conditioned WavLM-L6 synthesis blocks (remaining blocks with FiLM)
+        self.dec_blocks = nn.ModuleList(
+            [CausalFiLMGatedBlockLN(hid, spk_dim, k=3, d=d, drop=drop) for d in self.dilations[4:]]
+        )
+        self.out_norm = ChannelLayerNorm(hid)
+        self.wavlm_head = nn.Sequential(
+            nn.GELU(),
+            nn.Conv1d(hid, hid, 1),
+            nn.GELU(),
+            nn.Conv1d(hid, out_dim, 1),
+        )
+
+    def init_state(self):
+        return {
+            "enc": [None] * len(self.enc_blocks),
+            "dec": [None] * len(self.dec_blocks),
+        }
+
+    def forward_step(
+        self,
+        x: torch.Tensor,
+        spk_id: torch.Tensor,
+        state: dict | None = None,
+    ):
+        if state is None:
+            state = self.init_state()
+        h = self.in_conv(x.transpose(1, 2))
+        next_enc = []
+        for blk, st in zip(self.enc_blocks, state["enc"]):
+            h, nst = blk(h, st)
+            next_enc.append(nst)
+
+        hp = self.p_norm(h)
+        lf0_z = self.f0_head(hp).squeeze(1)
+        uv = self.uv_head(hp).squeeze(1)
+        en = self.en_head(hp).squeeze(1)
+
+        spk_emb = self.spk_table(spk_id)  # [B, spk_dim]
+        next_dec = []
+        for blk, st in zip(self.dec_blocks, state["dec"]):
+            h, nst = blk(h, spk_emb, st)
+            next_dec.append(nst)
+
+        w_out = self.wavlm_head(self.out_norm(h)).transpose(1, 2)  # [B, T, 768]
+        return w_out, lf0_z, uv, en, {"enc": next_enc, "dec": next_dec}
+
+    def forward(self, x: torch.Tensor, spk_id: torch.Tensor):
+        w_out, lf0_z, uv, en, _ = self.forward_step(x, spk_id, state=None)
+        return w_out, lf0_z, uv, en
+
+
+
 
 

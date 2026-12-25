@@ -42,7 +42,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PRESET_CACHE_DIR = OUTPUT_DIR / "presets"
 PRESET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="3.0.0")
+app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="4.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -54,30 +54,41 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 _ENGINE_CACHE: Dict[str, StreamingArtificialLarynx] = {}
 _ENGINE_LOCK = threading.Lock()
 
+VOICE_META: Dict[str, Dict[str, Any]] = {
+    "studio_female": {
+        "label": "纯录音棚清亮女声 · SSB0005（v8 感知精修 · 推荐）",
+        "desc": "100% 真人录音棚女声码本（零 aidataset 音色污染）+ 冻结 Vocos + WavLM 感知回环精修（5 场景独立盲听全胜 3.60–4.08，均分 3.82）",
+    },
+    "warm_male": {
+        "label": "温润自然男声（v8 感知精修）",
+        "desc": "升级版 v8 WavLM 感知回环 + 4 尺度高频 MR-STFT 因果精修，相比 v6 全面降低机械感与电音毛刺（盲听 5/5 全胜 v6）",
+    },
+}
+
 MODE_META: Dict[str, Dict[str, Any]] = {
     "quality": {
-        "label": "Quality（v6 双路级联 + 因果精修最佳音质）",
-        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 + v6 CausalKNNMelRefiner",
+        "label": "Quality（v8 双路级联 + WavLM 感知精修最佳音质）",
+        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 + v8 CausalKNNMelRefiner",
         "default_chunk_ms": 256,
-        "desc": "16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos LSGAN 因果精修（盲听通过 3.78–4.35，CPU RTF ≈ 0.90）",
+        "desc": "16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos 感知回环精修（去机械感与音色质感最佳，CPU RTF < 1.0）",
     },
     "balanced": {
-        "label": "Balanced（v4 低延迟均衡）",
-        "encoders": "DistilHuBERT L2 (16.54h v4)",
+        "label": "Balanced（低延迟均衡）",
+        "encoders": "DistilHuBERT L2 (16.54h v4/v8)",
         "default_chunk_ms": 200,
         "desc": "单路轻量因果模型，跨语种自然流畅、速度极快（CPU RTF ≈ 0.56）",
     },
     "fast": {
         "label": "Fast（100ms 极速流式）",
-        "encoders": "DistilHuBERT L2 (16.54h v4, stride=2)",
+        "encoders": "DistilHuBERT L2 (stride=2)",
         "default_chunk_ms": 100,
         "desc": "100ms 超小分块步长 + 半密度码本，适合低延迟交互（CPU RTF ≈ 0.85）",
     },
     "multilingual": {
-        "label": "Multilingual（147 语种底座）",
+        "label": "Multilingual（147 语种底座 · 男声）",
         "encoders": "mHuBERT-147 L6 (16.54h v4)",
         "default_chunk_ms": 200,
-        "desc": "147 语种无监督语音底座，天然语言/方言无关（CPU RTF ≈ 0.74）",
+        "desc": "147 语种无监督语音底座，天然语言/方言无关（自动使用男声多语种码本，CPU RTF ≈ 0.74）",
     },
 }
 
@@ -189,11 +200,15 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
     return presets
 
 
-def _get_engine(mode: str) -> StreamingArtificialLarynx:
+def _get_engine(mode: str, voice: str = "studio_female") -> StreamingArtificialLarynx:
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Unsupported mode: {mode}")
+    if voice not in VOICE_META:
+        raise HTTPException(status_code=400, detail=f"Unsupported voice: {voice}")
     if mode not in _ENGINE_CACHE:
-        _ENGINE_CACHE[mode] = StreamingArtificialLarynx(mode=mode, device="cpu")
+        _ENGINE_CACHE[mode] = StreamingArtificialLarynx(mode=mode, voice=voice, device="cpu")
+    else:
+        _ENGINE_CACHE[mode].set_voice(voice)
     return _ENGINE_CACHE[mode]
 
 
@@ -255,6 +270,7 @@ def health():
         "status": "ok",
         "loaded_modes": list(_ENGINE_CACHE.keys()),
         "modes": MODE_META,
+        "voices": VOICE_META,
         "sample_rate": SR,
     }
 
@@ -274,7 +290,7 @@ def list_presets():
                 "reference_url": f"/api/presets/{pid}/reference" if meta["ref_path"] else None,
             }
         )
-    return {"presets": items, "modes": MODE_META}
+    return {"presets": items, "modes": MODE_META, "voices": VOICE_META}
 
 
 @app.get("/api/presets/{preset_id}/audio")
@@ -308,6 +324,7 @@ def _run_streaming_job(
     out_wav: Path,
     dur_s: float,
     mode: str,
+    voice: str,
     chunk_ms: int,
     source_name: str,
     ref_url: Optional[str],
@@ -319,7 +336,9 @@ def _run_streaming_job(
 
     t0 = time.perf_counter()
     with _ENGINE_LOCK:
-        engine = _get_engine(mode)
+        engine = _get_engine(mode, voice)
+        eff_voice = engine.voice
+        eng_ver = engine.engine_version
         _, rtf, avg_chunk_ms = engine.process_file_streaming(
             str(in_wav),
             str(out_wav),
@@ -332,6 +351,7 @@ def _run_streaming_job(
     out_info = sf.info(str(out_wav))
     sample_diff = abs(in_info.frames - out_info.frames)
 
+    v_label = VOICE_META.get(eff_voice, {}).get("label", eff_voice)
     return {
         "run_id": run_id,
         "source_name": source_name,
@@ -341,6 +361,9 @@ def _run_streaming_job(
         "metrics": {
             "mode": mode,
             "mode_label": MODE_META[mode]["label"],
+            "voice": eff_voice,
+            "voice_label": v_label,
+            "engine_version": eng_ver,
             "encoders": MODE_META[mode]["encoders"],
             "chunk_ms": chunk_ms,
             "algo_lookahead_ms": 64.0,
@@ -358,10 +381,13 @@ def _run_streaming_job(
 def convert_preset(
     preset_id: str,
     mode: str = "quality",
+    voice: str = "studio_female",
     chunk_ms: int = 256,
 ):
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}")
+    if voice not in VOICE_META:
+        raise HTTPException(status_code=400, detail=f"Invalid voice: {voice}")
     chunk_ms = max(64, min(512, int(chunk_ms)))
     presets = _get_presets()
     if preset_id not in presets:
@@ -372,18 +398,21 @@ def convert_preset(
     out_wav = OUTPUT_DIR / f"{run_id}_out.wav"
     dur_s = _decode_to_wav_24k(meta["input_path"], in_wav)
     ref_url = f"/api/presets/{preset_id}/reference" if meta["ref_path"] is not None else None
-    return _run_streaming_job(run_id, in_wav, out_wav, dur_s, mode, chunk_ms, meta["title"], ref_url)
+    return _run_streaming_job(run_id, in_wav, out_wav, dur_s, mode, voice, chunk_ms, meta["title"], ref_url)
 
 
 @app.post("/api/convert")
 async def convert_audio(
     mode: str = Form("quality"),
+    voice: str = Form("studio_female"),
     chunk_ms: int = Form(256),
     preset_id: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
 ):
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}")
+    if voice not in VOICE_META:
+        raise HTTPException(status_code=400, detail=f"Invalid voice: {voice}")
     chunk_ms = max(64, min(512, int(chunk_ms)))
 
     run_id = uuid.uuid4().hex[:10]
@@ -416,7 +445,7 @@ async def convert_audio(
     else:
         raise HTTPException(status_code=400, detail="请先选择一个样例、上传音频或录制麦克风声音")
 
-    return _run_streaming_job(run_id, in_wav, out_wav, dur_s, mode, chunk_ms, source_name, ref_url)
+    return _run_streaming_job(run_id, in_wav, out_wav, dur_s, mode, voice, chunk_ms, source_name, ref_url)
 
 
 @app.get("/api/outputs/{filename}")

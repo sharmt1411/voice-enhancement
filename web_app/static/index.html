@@ -72,15 +72,26 @@
         </h2>
 
         <div class="field">
+          <label for="voiceSelect">目标输出音色（v8 升级）</label>
+          <select id="voiceSelect" class="select-input">
+            <option value="studio_female">纯录音棚清亮女声 · SSB0005（v8 感知精修 · 推荐）</option>
+            <option value="warm_male">温润自然男声（v8 感知精修）</option>
+          </select>
+          <div class="mode-desc" id="voiceDesc">
+            100% 真人录音棚女声码本（零 aidataset 音色污染）+ 冻结 Vocos + WavLM 感知回环精修（5 场景独立盲听全胜 3.60–4.08，均分 3.82）
+          </div>
+        </div>
+
+        <div class="field">
           <label for="modeSelect">推理模式</label>
           <select id="modeSelect" class="select-input">
-            <option value="quality">Quality（v6 双路级联 + 因果精修最佳音质）</option>
-            <option value="balanced">Balanced（v4 低延迟均衡）</option>
+            <option value="quality">Quality（v8 双路级联 + WavLM 感知精修最佳音质）</option>
+            <option value="balanced">Balanced（低延迟均衡）</option>
             <option value="fast">Fast（100ms 极速流式）</option>
-            <option value="multilingual">Multilingual（147 语种底座）</option>
+            <option value="multilingual">Multilingual（147 语种底座 · 男声）</option>
           </select>
           <div class="mode-desc" id="modeDesc">
-            16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos LSGAN 因果精修（盲听通过 3.78–4.35，CPU RTF ≈ 0.90）
+            16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos 感知回环精修（去机械感与音色质感最佳，CPU RTF &lt; 1.0）
           </div>
         </div>
 
@@ -190,6 +201,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

@@ -12,35 +12,37 @@
 3. **必须是真正实时流式的“音频输入 → 音频输出”（`Audio -> Audio`）**：
    - 必须采用**因果（Causal）小窗/逐帧流式处理**（例如 `20ms–100ms` 步长输入并实时吐出对应音频块），端侧 CPU 上须以 **`RTF < 1.0`** 为硬性实时性目标。
    - 不局限于纯黑盒端到端大模型：鼓励通过**频谱差异分析 + 声源-滤波器（Source-Filter）重建 + 定向基频（F0）与谐波激励补充**、因果特征匹配（流式 kNN / 因果桥接网络）或轻量实时 DSP + Vocoder 混合架构实现。
-4. **已验证的真流式主线（v6/v4 Retrieval-Augmented Causal Streaming，盲听已通过）**：
+4. **已验证的真流式主线（v8/v6/v4 Multi-Voice Perceptual Retrieval-Augmented Causal Streaming，5 轮盲听验证）**：
    - 已彻底废除旧版 Edge-TTS 记忆码本 + 单向 Viterbi + 非因果整句 Vocos 解码；
-   - 当前主线为 **Zero-Gap 滑窗截断 SSL（`L=300ms, R=60ms`）+ 16.54h `pseudo_whisper_v1` 预训练严格因果 `SuperCausalMemF0Net`（7.1 MB，逐帧 `ChannelLayerNorm` + 有状态卷积缓存）+ 不对称并行级联 F0 相干 Soft-kNN（100% Top-16 召回）+ `v6 CausalKNNMelRefiner`（3.6 MB，冻结 Vocos + 有界 LSGAN `MPD/MRD` 去金属蜂鸣与辅音精修）+ 双线程增量 Vocos 24kHz Hann OLA + 零延迟因果高频空气感均衡与无失真软限幅**（4 种模式均实测 `diff = 0 smp`、`RTF = 0.59–0.94 < 1.0`，独立零上下文盲听主线通过 `3.78–4.35 / 5.0`）；若目录仅有旧版 v2 权重则自动向后兼容降级。
+   - 当前主线为 **Zero-Gap 滑窗截断 SSL（`L=300ms, R=60ms`）+ 16.54h `pseudo_whisper_v1` + 真实 `aidataset` 联合预训练严格因果 `SuperCausalMemF0Net`（7.1 MB）+ 级联 F0 相干 Soft-kNN + `v8 Perceptual-WavLM CausalKNNMelRefiner`（7.0 MB，`hid=256`，100% 冻结 `Vocos` + 有界 `MPD/MRD` LSGAN + 4 尺度高频 MR-STFT + 冻结 `WavLM-base+ L6` 感知回环损失）+ 多音色目标码本（`studio_female` 纯真人录音棚 `SSB0005` 零 `aidataset` 污染、`warm_male` 温润男声，支持 `< 5ms` 原地无重载热切换）+ 增量 Vocos 24kHz Hann OLA + 零延迟因果空气感均衡与无失真软限幅**（独立零上下文第 5 轮 5 场景盲听：`v8 studio_female` 全胜 `3.82/5.0`、`v8 warm_male` `3.38/5.0`，较 `v6` `3.06/5.0` 分别提升 `+0.76` / `+0.32`；全模式实测 `diff = 0 smp`、`RTF < 1.0`）；若目录仅有旧版 v6/v4/v2 权重则自动向后兼容降级。
 
 ---
 
 ## 2. 仓库代码导览
 
 - **核心实时流式引擎与模型（当前主线）**：
-  - `src/larynx_models.py`：`SuperCausalMemF0Net`（v4/v6 主线，逐帧 `ChannelLayerNorm` + 有状态 `forward_step()`）、`CausalKNNMelRefiner`（v6 1.85M 因果残差梅尔精修网络，约 `2ms/chunk`）、以及兼容保留的 `FastCausalMemF0Net`（v2）与实验用 `CausalSFMelNet` / `CausalMelFlowNet`
-  - `src/stream_larynx.py`：`StreamingArtificialLarynx`（真逐块接口 `process_chunk()` + `flush()` + `process_file_streaming()`，自动优先加载 v6/v4 权重并支持 v2 兼容，支持 `quality` / `balanced` / `fast` / `multilingual` 四种模式，输入输出严格 `diff = 0 smp`）
+  - `src/larynx_models.py`：`SuperCausalMemF0Net`（v4/v6/v8 主线，逐帧 `ChannelLayerNorm` + 有状态 `forward_step()`）、`CausalKNNMelRefiner`（v8 `hid=256` / v6 `hid=192` 因果残差梅尔精修网络）、以及兼容保留的 `FastCausalMemF0Net`（v2）与实验用 `WavLMVocosDecoder` / `CausalStudioTranslator` / `CausalSFMelNet` / `CausalMelFlowNet`
+  - `src/stream_larynx.py`：`StreamingArtificialLarynx`（真逐块接口 `process_chunk()` + `flush()` + `process_file_streaming()` + `set_voice()`，自动优先加载 v8 多音色权重并支持 v6/v4/v2 兼容，支持 `studio_female` / `warm_male` 双音色与 `quality` / `balanced` / `fast` / `multilingual` 四种模式，输入输出严格 `diff = 0 smp`）
   - `scripts/extract_v3_features_colab.py`：Colab GPU 批处理滑窗 SSL + Vocos Mel + Parselmouth F0/UV + WavLM-SV + 24kHz WAV 特征提取器（零内存溢出 `memmap` 存储，与线上 `_TruncatedEncoder` 逐比特对齐）
   - `scripts/train_larynx_v4_knn.py` / `scripts/train_larynx_v4_enc.py`：基于 16.54h `pseudo_whisper_v1` + 真实 `aidataset` 的多编码器（`wlbp6` / `dh2` / `mh6`）两阶段（Cosine + InfoNCE + F0/UV -> 可微 Soft-kNN）Colab GPU 训练器与跨编码器精确帧对齐码本构建器
-  - `scripts/train_larynx_v6_knn_refiner.py`：v6 因果检索增强梅尔精修网络 Colab GPU 训练器（留句掩码 Leave-Utterance-Out 双路 Soft-kNN + 100% 冻结 `Vocos` + 有界 HiFi-GAN LSGAN `MPD/MRD` + 高频加权 MR-STFT）
+  - `scripts/train_larynx_v6_knn_refiner.py`：v6 因果检索增强梅尔精修网络 Colab GPU 训练器
+  - `scripts/train_larynx_v8_studio_refiner.py`：v8 感知回环多音色因果精修训练器（纯真人录音棚码本 + 1,500 帧静音/呼吸基底 + 100% 冻结 Vocos + 冻结 `WavLM-base+ L6` 感知回环 + 4 尺度 MR-STFT + 有界 MPD/MRD LSGAN）
   - `scripts/eval_larynx_suite.py`：6 场景客观声学评测器（`UTMOS22Strong`、`HNR`、`Mel-L1`、`MCD`、`F0_r`、`UV`、CPU `RTF`、接缝二阶导）
   - `scripts/build_larynx.py`：v2 经典真实配对对齐与训练脚本（保留兼容参考）
   - `scripts/pseudo_whisper.py`：物理标定反向伪气声合成器（`Normal -> Pseudo-Whisper`，0ms 天然对齐，含 `world_whisper`、`lpc_whisper`、`phone_whisper` 三种模式及 `synth_random_whisper()` 物理边界域随机化；大规模训练采用 **40% WORLD + 40% LPC + 20% Phone Mix** 多视图域随机化扩充输入，目标码本不重复存）
   - `scripts/build_pseudo_whisper_dataset.py`：多语种/多方言大规模伪气声配对数据集并行构建器（支持分阶段断点续跑 `--only`、自动跨划分说话人去重、WebDataset 风格 1,000 条/片无损 24kHz FLAC `.tar` 打包与 SHA-256 清单生成）
   - `scripts/verify_pseudo_whisper_dataset.py`：分片 SHA-256、3 文件完整性、说话人防泄露与 0 样本对齐声学校验器
   - `manifests/pseudo_whisper_v1_summary.json` + `manifests/pseudo_whisper_v1_manifest.jsonl.gz`：`pseudo_whisper_v1` 全量元信息、分片 SHA-256、Drive File ID 与 12,000 条逐样本随机化合成参数清单（0.69 MB，随 Git 托管）
-  - `test_larynx_stream.py`：端到端真流式基准测试（校验 `RTF < 1.0`、精确样本对齐、接缝二阶导爆音率）
+  - `test_larynx_stream.py`：端到端真流式基准测试（支持 `--mode` 与 `--voice`，校验 `RTF < 1.0`、精确样本对齐、接缝二阶导爆音率）
 - **Web 实时测试台**：
-  - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI，支持内置样例、上传音频、浏览器麦克风录音、模式/步长切换、双波形 A/B 试听对照与实时 RTF 遥测）
+  - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI，支持 7 组内置样例含 4 组优质录音棚留出样例、目标音色热切换、上传音频、浏览器麦克风录音、模式/步长切换、双波形 A/B 试听对照与实时 RTF 遥测）
 - **配套真实对照数据**：
   - Git 仓库托管（共 210 MB）：
     - `dataset/aidataset/audio_breath_{1,2,3}.wav` vs `dataset/aidataset/audio_normal_{1,2,3}.wav`（有效配对 ~8.9 分钟，49,912 帧）
     - `dataset/audio_breath_9.wav` vs `dataset/audio_normal_9.wav`（3.44s 留出测试句）
+    - `dataset/studio_eval/*_{whisper,clean}.wav`（4 组来自 `pseudo_whisper_v1/val_0000.tar` 的跨说话人录音棚留出测试对照样例）
   - Google Drive `datasets/eval_real/` 托管（因 `.gitignore` 忽略 `*.mp3`，见第 4/5 节）：
-    - `dataset/周六 10点41分.mp3`（~5.9s 完全未见手机实录耳语，严禁用于训练）
+    - `dataset/周六 10点41分.mp3`（~7.9s 完全未见手机实录耳语，严禁用于训练）
 - **历史脚本（仅供参考，不再作为主线）**：
   - `build_clean_yunyang_codebook.py` / `build_full_studio_dataset.py` / `test_clean_yunyang.py` / `test_yunyang_studio_warm.py`
 
@@ -50,8 +52,8 @@
 
 - **经验记录**：历史工程细节与排坑记录见 [lessons.md](lessons.md)（其中历史 CosyVoice3 / ASR-TTS 仅作为旧过渡方案的参考教训保留，不得再作为新主线方向）。
 - **CPU OpenMP 线程硬约束（极其重要）**：
-  - 在 4 vCPU KVM 环境下，PyTorch 默认 `num_threads=4` 会触发严重 OpenMP 自旋锁争用（`RTF` 飙升至 `3.5–6.4`）。
-  - 训练与启动 Web 服务/推理时必须设置 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`（`StreamingArtificialLarynx` 内部亦按模式自动锁定 `threads=1` 双路并行 / `threads=2` 单路与 Vocos 解码）。
+  - 在 4 vCPU KVM 环境下，PyTorch 默认 `num_threads=4` 或双线程并发争用会触发严重 OpenMP 自旋锁争用。
+  - 训练与启动 Web 服务/推理时必须设置 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`（`StreamingArtificialLarynx` 内部默认采用无锁顺序多线程，4+ vCPU 自动锁定 `threads=3` 留 1 核余量，2 vCPU 锁定 `threads=2`）。
 - **Colab 算力加速与实例释放规范（涉及训练必读）**：
   - **免重复授权初始化（优先走 `env-setup.sh` + `COLAB_OAUTH_TOKEN_B64`）**：凡涉及 **GPU 训练、大规模伪气声生成/提特征或 Colab 重计算任务**，Agent 应提前加载 `colab-operator` 技能：
     1. 项目开机脚本 `/home/antigravity/env-setup.sh` 会自动安装 `google-colab-cli`（含 `keyrings.alt`）并在检测到 Antigravity 安全凭据 `COLAB_OAUTH_TOKEN_B64` 时通过 `colab-sync-token` 自动恢复 OAuth2 token 到 `PlaintextKeyring`（新会话直接 `colab whoami` 验证即可，**无需重复浏览器登录**）；
@@ -78,8 +80,14 @@
 ```text
 My Drive/Colab/ (ID: 1DTKAMJ6j-xAwQlmdNxUYAoh2d9ydlSFJ)
 └── voice-enhancement/ (ID: 1L99nBBYHFzlUdjvacYAf-qF-6BMPW9VF)  [已挂载为项目资源]
-    ├── checkpoints/ (ID: 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws)   # 已备份 v6/v4 生产主线 (9 文件, 148 MB) + v2 兼容基线 (7 文件, 245 MB)
-    │   ├── [v6/v4 生产主线 — 16.54h pseudo_whisper_v1 + real aidataset 训练, 盲听通过]
+    ├── checkpoints/ (ID: 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws)   # 已备份 v8 多音色主线 (5 新文件, 142 MB) + v6/v4 主线 (9 文件, 148 MB) + v2 兼容基线 (7 文件, 245 MB)
+    │   ├── [v8 多音色感知回环主线 — Round 5 独立盲听 5/5 全胜 v6, 默认 studio_female 3.82/5.0]
+    │   ├── larynx_v8_refiner_studio_female.pt   (ID: 1eNQJmPLLfpUJYyOyu_v0Vw4w28-FpUtR, 7.0 MB)
+    │   ├── larynx_v8_cb_meta_studio_female.pt   (ID: 1aKpJ0HjRS90TPvxeEhu053Q2Tu4k1kUh, 8.0 MB)
+    │   ├── larynx_v8_cb_studio_female_wlbp6.pt  (ID: 1keSVYxYAlIxix020sqHWzHnfSMwX-1Bv, 60 MB)
+    │   ├── larynx_v8_cb_studio_female_dh2.pt    (ID: 1SvHNkLgf6teOL8bqBDec_49SkTUEnMEb, 60 MB)
+    │   ├── larynx_v8_refiner_warm_male.pt       (ID: 1BAjYo_iyYoQzDAvr22R1NDm0kVcf3Tx3, 7.0 MB)
+    │   ├── [v6/v4 共享上游编码器与男声码本 — 16.54h pseudo_whisper_v1 + real aidataset 训练]
     │   ├── larynx_v4_knn_wlbp6.pt               (ID: 175F21T47r3tjgBd1uk8Fm2QaR02XVd7-, 7.1 MB)
     │   ├── larynx_v4_univ_dh2.pt                (ID: 1-5xC9y80memF4BcrxI5cbYwVckR58x-7, 7.1 MB)
     │   ├── larynx_v4_knn_dh2.pt                 (ID: 1kbxFRI4ae0ROvY4lcScYv2mtfHGbKFTr, 7.1 MB)

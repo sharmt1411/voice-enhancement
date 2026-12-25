@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--input", default=os.path.join(REPO_ROOT, "dataset", "audio_breath_9.wav"))
     parser.add_argument("--output", default=os.path.join(REPO_ROOT, "larynx_stream_output9.wav"))
     parser.add_argument("--mode", default="quality", choices=["quality", "balanced", "fast", "multilingual"])
+    parser.add_argument("--voice", default="studio_female", choices=["studio_female", "warm_male"])
     parser.add_argument("--chunk_ms", type=int, default=256)
     parser.add_argument("--stride", type=int, default=None)
     parser.add_argument("--threads", type=int, default=None)
@@ -38,10 +39,11 @@ def main():
     print("=" * 64)
     print(f"Input  : {args.input}")
     print(f"Output : {args.output}")
-    print(f"Config : mode={args.mode}, chunk={args.chunk_ms}ms, codebook_stride={args.stride}")
+    print(f"Config : mode={args.mode}, voice={args.voice}, chunk={args.chunk_ms}ms, codebook_stride={args.stride}")
 
     larynx = StreamingArtificialLarynx(
         mode=args.mode,
+        voice=args.voice,
         codebook_stride=args.stride,
         num_threads=args.threads,
     )
