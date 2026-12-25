@@ -14,6 +14,7 @@
     recTimer: null,
     recStartTs: 0,
     audioCtx: null,
+    audioCache: new Map(), // url -> { blobUrl, arrayBuffer }
   };
 
   const el = {
@@ -171,16 +172,68 @@
     }
   });
 
-  // Waveform rendering
-  async function drawWaveform(canvas, audioUrl, color, audioEl) {
+  // Fetch audio once into a cached in-memory Blob URL (avoids browser Range/cache stalls over tunnels)
+  async function fetchCachedAudio(audioUrl) {
+    const cached = state.audioCache.get(audioUrl);
+    if (cached) return cached;
+
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(audioUrl, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
+        if (!buf || buf.byteLength < 44) {
+          throw new Error("返回的音频数据不完整");
+        }
+        const contentType = res.headers.get("content-type") || "audio/wav";
+        const blobUrl = URL.createObjectURL(new Blob([buf], { type: contentType }));
+        const entry = { blobUrl, arrayBuffer: buf };
+        state.audioCache.set(audioUrl, entry);
+        // Keep cache bounded
+        if (state.audioCache.size > 24) {
+          const oldestKey = state.audioCache.keys().next().value;
+          const oldest = state.audioCache.get(oldestKey);
+          if (oldest && oldest.blobUrl) URL.revokeObjectURL(oldest.blobUrl);
+          state.audioCache.delete(oldestKey);
+        }
+        return entry;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    throw lastErr || new Error("音频加载失败");
+  }
+
+  function resetAudioElement(audioEl) {
+    audioEl.pause();
+    audioEl.ontimeupdate = null;
+    audioEl.onended = null;
+    audioEl.removeAttribute("src");
+    audioEl.load();
+  }
+
+  function clearCanvas(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 640;
+    const h = canvas.clientHeight || 82;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    canvas.onclick = null;
+  }
+
+  async function renderWaveformFromBuffer(canvas, arrayBuffer, color, audioEl, runId) {
     try {
       if (!state.audioCtx) {
         const Ctx = window.AudioContext || window.webkitAudioContext;
         state.audioCtx = new Ctx();
       }
-      const res = await fetch(audioUrl);
-      const buf = await res.arrayBuffer();
-      const decoded = await state.audioCtx.decodeAudioData(buf);
+      const decoded = await state.audioCtx.decodeAudioData(arrayBuffer.slice(0));
+      if (state.activeRunId !== runId) return;
       const data = decoded.getChannelData(0);
 
       const dpr = window.devicePixelRatio || 1;
@@ -256,12 +309,33 @@
       };
       audioEl.onended = () => render(0);
     } catch (e) {
-      // Ignore waveform decode failure; native audio controls still work
+      // Ignore waveform decode failure; native Blob audio controls still work
+    }
+  }
+
+  async function loadTrack(runId, audioUrl, audioEl, canvas, color, onBlobReady) {
+    try {
+      const entry = await fetchCachedAudio(audioUrl);
+      if (state.activeRunId !== runId) return;
+      audioEl.pause();
+      audioEl.src = entry.blobUrl;
+      audioEl.load();
+      if (onBlobReady) onBlobReady(entry.blobUrl);
+      if (canvas) {
+        await renderWaveformFromBuffer(canvas, entry.arrayBuffer, color, audioEl, runId);
+      }
+    } catch (err) {
+      if (state.activeRunId !== runId) return;
+      // Fallback to direct URL if Blob fetch failed
+      audioEl.src = audioUrl;
+      audioEl.load();
+      showError(`音频加载受阻，已尝试直连回退：${err.message || err}`);
     }
   }
 
   function renderRun(run) {
-    state.activeRunId = run.run_id;
+    const runId = run.run_id;
+    state.activeRunId = runId;
     const m = run.metrics;
 
     el.mRtf.textContent = m.rtf.toFixed(3);
@@ -281,22 +355,28 @@
     el.tracksContainer.style.display = "block";
     el.playAbBtn.disabled = false;
 
-    el.audioIn.src = run.input_url;
-    el.audioOut.src = run.output_url;
-    el.downloadBtn.href = run.output_url;
+    resetAudioElement(el.audioIn);
+    resetAudioElement(el.audioOut);
+    resetAudioElement(el.audioRef);
+    clearCanvas(el.waveIn);
+    clearCanvas(el.waveOut);
+
+    el.downloadBtn.href = `${run.output_url}?download=1`;
     el.downloadBtn.download = `larynx_${m.mode}_${run.run_id}.wav`;
     el.downloadBtn.style.display = "inline-block";
 
+    loadTrack(runId, run.input_url, el.audioIn, el.waveIn, "#c84b31");
+    loadTrack(runId, run.output_url, el.audioOut, el.waveOut, "#0d7377", (blobUrl) => {
+      el.downloadBtn.href = blobUrl;
+    });
+
     if (run.reference_url) {
       el.refTrackCard.style.display = "block";
-      el.audioRef.src = run.reference_url;
+      loadTrack(runId, run.reference_url, el.audioRef, null, null);
     } else {
       el.refTrackCard.style.display = "none";
-      el.audioRef.removeAttribute("src");
     }
 
-    drawWaveform(el.waveIn, run.input_url, "#c84b31", el.audioIn);
-    drawWaveform(el.waveOut, run.output_url, "#0d7377", el.audioOut);
     renderHistory();
   }
 

@@ -97,7 +97,7 @@ def _ensure_pair3_clip() -> tuple[Optional[Path], Optional[Path]]:
         y, sr = sf.read(str(src_b), start=start, frames=frames, dtype="float32")
         if y.ndim > 1:
             y = y.mean(axis=1)
-        sf.write(str(out_b), y, sr)
+        sf.write(str(out_b), y, sr, subtype="PCM_16")
     if src_n.exists() and not out_n.exists():
         info = sf.info(str(src_n))
         start = int(info.samplerate * 2.0)
@@ -105,7 +105,7 @@ def _ensure_pair3_clip() -> tuple[Optional[Path], Optional[Path]]:
         y, sr = sf.read(str(src_n), start=start, frames=frames, dtype="float32")
         if y.ndim > 1:
             y = y.mean(axis=1)
-        sf.write(str(out_n), y, sr)
+        sf.write(str(out_n), y, sr, subtype="PCM_16")
     return out_b, (out_n if out_n.exists() else None)
 
 
@@ -128,7 +128,7 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
         presets["phone_1041"] = {
             "id": "phone_1041",
             "title": "手机实录 · 未见场景气声",
-            "subtitle": "5.9s 真实手机麦克风气声（域外泛化测试）",
+            "subtitle": "7.9s 真实手机麦克风气声（域外泛化测试）",
             "tag": "域外实录",
             "input_path": p1041,
             "ref_path": None,
@@ -156,7 +156,7 @@ def _get_engine(mode: str) -> StreamingArtificialLarynx:
 
 
 def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
-    """Decode any audio file to 24kHz mono float32 WAV and return duration in seconds."""
+    """Decode any audio file to 24kHz mono 16-bit PCM WAV and return duration in seconds."""
     try:
         y, sr = sf.read(str(src_path), dtype="float32")
         if y.ndim > 1:
@@ -164,7 +164,7 @@ def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
         if sr != SR:
             import soxr
             y = soxr.resample(y, sr, SR).astype(np.float32)
-        sf.write(str(dst_path), y, SR)
+        sf.write(str(dst_path), y, SR, subtype="PCM_16")
         return len(y) / float(SR)
     except Exception:
         ffmpeg = shutil.which("ffmpeg")
@@ -182,6 +182,8 @@ def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
             "1",
             "-ar",
             str(SR),
+            "-acodec",
+            "pcm_s16le",
             "-f",
             "wav",
             str(dst_path),
@@ -199,7 +201,10 @@ def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
 @app.get("/", response_class=HTMLResponse)
 def index():
     html_path = STATIC_DIR / "index.html"
-    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        html_path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/health")
@@ -236,7 +241,10 @@ def get_preset_audio(preset_id: str):
     if preset_id not in presets:
         raise HTTPException(status_code=404, detail="Preset not found")
     path: Path = presets[preset_id]["input_path"]
-    return FileResponse(str(path))
+    return FileResponse(
+        str(path),
+        headers={"Cache-Control": "no-transform, public, max-age=3600"},
+    )
 
 
 @app.get("/api/presets/{preset_id}/reference")
@@ -245,7 +253,11 @@ def get_preset_reference(preset_id: str):
     if preset_id not in presets or presets[preset_id]["ref_path"] is None:
         raise HTTPException(status_code=404, detail="Reference audio not found")
     path: Path = presets[preset_id]["ref_path"]
-    return FileResponse(str(path))
+    return FileResponse(
+        str(path),
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-transform, public, max-age=3600"},
+    )
 
 
 def _run_streaming_job(
@@ -366,10 +378,16 @@ async def convert_audio(
 
 
 @app.get("/api/outputs/{filename}")
-def get_output_file(filename: str):
+def get_output_file(filename: str, download: int = 0):
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
     path = OUTPUT_DIR / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="Output not found")
-    return FileResponse(str(path), media_type="audio/wav", filename=filename)
+    headers = {
+        "Cache-Control": "no-transform, public, max-age=3600",
+        "Accept-Ranges": "bytes",
+    }
+    if download:
+        return FileResponse(str(path), media_type="audio/wav", filename=filename, headers=headers)
+    return FileResponse(str(path), media_type="audio/wav", headers=headers)
