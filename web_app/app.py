@@ -146,6 +146,46 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
             "input_path": p3_b,
             "ref_path": p3_n,
         }
+
+    studio_dir = REPO_ROOT / "dataset" / "studio_eval"
+    studio_specs = [
+        (
+            "studio_zh_aishell3",
+            "优质数据集 · 录音棚普通话 (AISHELL-3)",
+            "4.5s 留出测试女声（含录音棚原声对照）",
+            "优质中文",
+        ),
+        (
+            "studio_tw_male",
+            "优质数据集 · 录音棚温润男声 (台湾国语)",
+            "6.3s 留出测试男声（含录音棚原声对照）",
+            "优质男声",
+        ),
+        (
+            "studio_expr_male",
+            "优质数据集 · 录音棚英文表现力 (Expresso)",
+            "5.0s 留出测试英文（含录音棚原声对照）",
+            "优质英文",
+        ),
+        (
+            "studio_yue_fleurs",
+            "优质数据集 · 粤语方言 (FLEURS)",
+            "6.2s 留出测试粤语（含正常声对照）",
+            "方言泛化",
+        ),
+    ]
+    for pid, title, subtitle, tag in studio_specs:
+        w_path = studio_dir / f"{pid}_whisper.wav"
+        c_path = studio_dir / f"{pid}_clean.wav"
+        if w_path.exists():
+            presets[pid] = {
+                "id": pid,
+                "title": title,
+                "subtitle": subtitle,
+                "tag": tag,
+                "input_path": w_path,
+                "ref_path": c_path if c_path.exists() else None,
+            }
     return presets
 
 
