@@ -72,26 +72,42 @@
         </h2>
 
         <div class="field">
-          <label for="voiceSelect">目标输出音色（v8 升级）</label>
+          <label for="voiceSelect">目标输出音色（Gen-2 多说话人 · 方案 C）</label>
           <select id="voiceSelect" class="select-input">
-            <option value="studio_female">纯录音棚清亮女声 · SSB0005（v8 感知精修 · 推荐）</option>
-            <option value="warm_male">温润自然男声（v8 感知精修）</option>
+            <option value="studio_female">录音棚清亮女声 · SSB0005（v8 旗舰 · 盲听 4.18/5.0 推荐）</option>
+            <option value="zh_warm_male">录音棚温润男声 · SSB0629（Gen-2 v9.1 零码本 CFM · 盲听 3.79/5.0）</option>
+            <option value="zh_deep_male">录音棚磁性低沉男声 · SSB0623（Gen-2 v9.1 零码本 CFM · 105Hz）</option>
+            <option value="en_studio_male">录音棚英文播音男声 · LibriTTS-R（Gen-2 v9.1 零码本 CFM）</option>
+            <option value="zh_warm_female">录音棚温柔知性女声 · SSB0395（Gen-2 v9.2 声源滤波 · 198Hz）</option>
+            <option value="zh_bright_female_v92">录音棚清亮女声 · SSB0005 极速零码本（Gen-2 v9.2 · RTF 0.63）</option>
+            <option value="en_studio_female">录音棚英文表现力女声 · Expresso（Gen-2 v9.2 声源滤波）</option>
+            <option value="auto_match">自动贴合输入声线 · Auto-Match（Gen-2 v9.2 方案 C）</option>
+            <option value="custom_ref">自定义参考音频 · 零样本克隆本音 / 任意目标音色（上传 3–10s 原声）</option>
           </select>
           <div class="mode-desc" id="voiceDesc">
-            100% 真人录音棚女声码本（零 aidataset 音色污染）+ 冻结 Vocos + WavLM 感知回环精修（5 场景独立盲听全胜 3.60–4.08，均分 3.82）
+            100% 真人录音棚女声检索增强 + 冻结 Vocos 感知回环精修（Round 7/8 独立盲听 4.18/5.0 全胜，零机械感、通透自然）
+          </div>
+        </div>
+
+        <div class="field" id="customRefBox" style="display:none;">
+          <label for="refFileInput">目标音色参考音频（3–10 秒清晰人声）</label>
+          <div class="dropzone" id="refDropzone" style="padding:14px;">
+            <div class="dropzone-main" style="font-size:0.9rem;">点击或拖拽 3–10 秒目标音色原声</div>
+            <div class="dropzone-sub">支持任意男女声 / 本人过往录音（WAV / MP3 / FLAC / M4A）</div>
+            <div class="file-pill" id="selectedRefName"></div>
+            <input type="file" id="refFileInput" accept="audio/*" hidden />
           </div>
         </div>
 
         <div class="field">
           <label for="modeSelect">推理模式</label>
           <select id="modeSelect" class="select-input">
-            <option value="quality">Quality（v8 双路级联 + WavLM 感知精修最佳音质）</option>
-            <option value="balanced">Balanced（低延迟均衡）</option>
-            <option value="fast">Fast（100ms 极速流式）</option>
-            <option value="multilingual">Multilingual（147 语种底座 · 男声）</option>
+            <option value="quality">Quality（推荐 · 双路 SSL 最佳音质）</option>
+            <option value="balanced">Balanced（低延迟均衡 · 200ms 步长）</option>
+            <option value="fast">Fast（100ms 低延迟流式）</option>
           </select>
           <div class="mode-desc" id="modeDesc">
-            16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos 感知回环精修（去机械感与音色质感最佳，CPU RTF &lt; 1.0）
+            双路滑窗因果 SSL（L=300ms, R=60ms）+ Gen-2 多说话人引擎 / v8 旗舰精修，CPU 稳定 RTF &lt; 0.85
           </div>
         </div>
 
@@ -201,6 +217,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

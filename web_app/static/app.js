@@ -6,6 +6,7 @@
     voices: {},
     selectedPresetId: null,
     uploadedFile: null,
+    uploadedRefFile: null,
     recordedBlob: null,
     chunkMs: 256,
     history: [],
@@ -23,6 +24,10 @@
     dropzone: document.getElementById("dropzone"),
     fileInput: document.getElementById("fileInput"),
     selectedFileName: document.getElementById("selectedFileName"),
+    customRefBox: document.getElementById("customRefBox"),
+    refDropzone: document.getElementById("refDropzone"),
+    refFileInput: document.getElementById("refFileInput"),
+    selectedRefName: document.getElementById("selectedRefName"),
     recordBtn: document.getElementById("recordBtn"),
     recordBtnText: document.getElementById("recordBtnText"),
     recordStatus: document.getElementById("recordStatus"),
@@ -97,9 +102,43 @@
   // Voice change
   if (el.voiceSelect) {
     el.voiceSelect.addEventListener("change", () => {
-      const meta = state.voices[el.voiceSelect.value];
+      const val = el.voiceSelect.value;
+      const meta = state.voices[val];
       if (meta && el.voiceDesc) {
         el.voiceDesc.textContent = meta.desc;
+      }
+      if (el.customRefBox) {
+        el.customRefBox.style.display = val === "custom_ref" ? "block" : "none";
+      }
+    });
+  }
+
+  function handleRefFileSelect(file) {
+    state.uploadedRefFile = file;
+    const kb = (file.size / 1024).toFixed(1);
+    if (el.selectedRefName) {
+      el.selectedRefName.textContent = `已选参考音色: ${file.name} (${kb} KB)`;
+    }
+    showError("");
+  }
+
+  if (el.refDropzone && el.refFileInput) {
+    el.refDropzone.addEventListener("click", () => el.refFileInput.click());
+    el.refDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      el.refDropzone.classList.add("dragover");
+    });
+    el.refDropzone.addEventListener("dragleave", () => el.refDropzone.classList.remove("dragover"));
+    el.refDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      el.refDropzone.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleRefFileSelect(e.dataTransfer.files[0]);
+      }
+    });
+    el.refFileInput.addEventListener("change", () => {
+      if (el.refFileInput.files && el.refFileInput.files[0]) {
+        handleRefFileSelect(el.refFileInput.files[0]);
       }
     });
   }
@@ -404,10 +443,10 @@
     state.history.forEach((run) => {
       const row = document.createElement("div");
       row.className = "history-row" + (run.run_id === state.activeRunId ? " active" : "");
-      const vTag = run.metrics.voice === "warm_male" ? "男声" : "女声";
+      const vTag = run.metrics.voice_short || run.metrics.voice || "studio_female";
       row.innerHTML = `
         <div class="history-main">${run.source_name}</div>
-        <div class="history-meta">${vTag} · ${run.metrics.mode} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
+        <div class="history-meta">${vTag} · ${run.metrics.engine_version || ""} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
       `;
       row.addEventListener("click", () => renderRun(run));
       el.historyList.appendChild(row);
@@ -437,6 +476,14 @@
     form.append("voice", voiceVal);
     form.append("chunk_ms", String(state.chunkMs));
 
+    if (voiceVal === "custom_ref") {
+      if (!state.uploadedRefFile) {
+        showError("已选择“自定义参考音频”，请先上传一段 3–10 秒干净原声用于克隆目标音色。");
+        return;
+      }
+      form.append("ref_file", state.uploadedRefFile, state.uploadedRefFile.name);
+    }
+
     if (state.activeTab === "presets") {
       if (!state.selectedPresetId) {
         showError("请先选择一个内置测试样例。");
@@ -463,7 +510,7 @@
 
     try {
       let res;
-      if (state.activeTab === "presets") {
+      if (state.activeTab === "presets" && voiceVal !== "custom_ref") {
         const qs = new URLSearchParams({
           preset_id: state.selectedPresetId,
           mode: el.modeSelect.value,

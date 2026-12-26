@@ -1,16 +1,17 @@
 """
-FastAPI Web Test Workbench for Software Artificial Larynx (软件版人工喉).
+FastAPI Web Test Workbench for Software Artificial Larynx (软件版人工喉 · Gen-2 Multi-Voice).
 
-Provides:
-  - Built-in real whisper presets (with optional ground-truth normal references)
-  - Arbitrary audio file upload & browser microphone recording conversion
-  - True chunk-by-chunk streaming inference via StreamingArtificialLarynx
-  - Real-time RTF, chunk latency, and waveform/spectrogram A/B inspection
+Unified Real-Time Streaming Backend sharing ONE frozen SSL + Vocos backbone in RAM:
+  - Flagship v8 Pure-Studio Female (`studio_female`: SSB0005, blind eval 4.18/5.0)
+  - Gen-2 v9.1 Zero-kNN Multi-Speaker Causal CFM Studio Males (`zh_warm_male` SSB0629 3.79/5.0,
+    `zh_deep_male` SSB0623 105Hz, `en_studio_male` LibriTTS-R)
+  - Gen-2 v9.2 Zero-kNN Source-Filter Harmonic Refiner (`zh_warm_female` SSB0395,
+    `zh_bright_female_v92` SSB0005, `en_studio_female` Expresso, `auto_match` Scheme-C adaptive
+    voice matching with anti-drift speaker lock, and `custom_ref` zero-shot 3-10s voice cloning!)
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,8 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from stream_larynx import SR, StreamingArtificialLarynx  # noqa: E402
+from stream_larynx import DEFAULT_CKPT_DIR, SR, StreamingArtificialLarynx  # noqa: E402
+from stream_larynx_v9 import StreamingArtificialLarynxV9  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent
 STATIC_DIR = WEB_DIR / "static"
@@ -42,7 +44,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PRESET_CACHE_DIR = OUTPUT_DIR / "presets"
 PRESET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="4.0.0")
+app = FastAPI(title="软件版人工喉 · Gen-2 多音色实时流式测试台", version="5.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -51,50 +53,98 @@ app.add_middleware(
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-_ENGINE_CACHE: Dict[str, StreamingArtificialLarynx] = {}
+_ENGINE_CACHE: Dict[str, Any] = {}
 _ENGINE_LOCK = threading.Lock()
 
 VOICE_META: Dict[str, Dict[str, Any]] = {
     "studio_female": {
-        "label": "纯录音棚清亮女声 · SSB0005（v8 感知精修 · 推荐）",
-        "desc": "100% 真人录音棚女声码本（零 aidataset 音色污染）+ 冻结 Vocos + WavLM 感知回环精修（5 场景独立盲听全胜 3.60–4.08，均分 3.82）",
+        "label": "录音棚清亮女声 · SSB0005（v8 旗舰 · 盲听 4.18/5.0 推荐）",
+        "short": "录音棚女声(v8旗舰)",
+        "engine": "v8",
+        "v9_voice": None,
+        "desc": "100% 真人录音棚女声检索增强 + 冻结 Vocos 感知回环精修（Round 7/8 独立盲听 4.18/5.0 全胜，零机械感、通透自然）",
     },
-    "warm_male": {
-        "label": "温润自然男声（v8 感知精修）",
-        "desc": "升级版 v8 WavLM 感知回环 + 4 尺度高频 MR-STFT 因果精修，相比 v6 全面降低机械感与电音毛刺（盲听 5/5 全胜 v6）",
+    "zh_warm_male": {
+        "label": "录音棚温润男声 · SSB0629（Gen-2 v9.1 零码本 CFM · 盲听 3.79/5.0）",
+        "short": "录音棚温润男声(v9.1)",
+        "engine": "v91",
+        "v9_voice": "zh_warm_male",
+        "desc": "全新 16.54h / 1,802 说话人零码本因果 CFM 架构（彻底告别旧 aidataset 音色，台湾男声 4.05 / 跨性别女转男 3.95）",
+    },
+    "zh_deep_male": {
+        "label": "录音棚磁性低沉男声 · SSB0623（Gen-2 v9.1 零码本 CFM · 105Hz）",
+        "short": "磁性低沉男声(v9.1)",
+        "engine": "v91",
+        "v9_voice": "zh_deep_male",
+        "desc": "AISHELL-3 录音棚低沉播音男声（105Hz 醇厚胸腔共鸣），同一 27 MB 零码本多说话人模型实时切换",
+    },
+    "en_studio_male": {
+        "label": "录音棚英文播音男声 · LibriTTS-R（Gen-2 v9.1 零码本 CFM）",
+        "short": "英文播音男声(v9.1)",
+        "engine": "v91",
+        "v9_voice": "en_studio_male",
+        "desc": "LibriTTS-R 录音棚英文男声（139Hz），跨语种中英/方言均可直接使用",
+    },
+    "zh_warm_female": {
+        "label": "录音棚温柔知性女声 · SSB0395（Gen-2 v9.2 声源滤波 · 198Hz）",
+        "short": "温柔知性女声(v9.2)",
+        "engine": "v92",
+        "v9_voice": "zh_warm_female",
+        "desc": "Gen-2 v9.2 解析谐波梳 + 一步确定性因果精修（198Hz 温柔女声，25 MB 全音色统一模型，CPU RTF ≈ 0.61）",
+    },
+    "zh_bright_female_v92": {
+        "label": "录音棚清亮女声 · SSB0005 极速零码本（Gen-2 v9.2 · RTF 0.63）",
+        "short": "清亮女声零码本(v9.2)",
+        "engine": "v92",
+        "v9_voice": "zh_bright_female",
+        "desc": "无码本 25 MB 极速因果声源滤波版清亮女声（243Hz 精准基频锁定，无需 135 MB 码本，RTF 降低 25%）",
+    },
+    "en_studio_female": {
+        "label": "录音棚英文表现力女声 · Expresso（Gen-2 v9.2 声源滤波）",
+        "short": "英文表现力女声(v9.2)",
+        "engine": "v92",
+        "v9_voice": "en_studio_female",
+        "desc": "Expresso 录音棚表现力女声（240Hz），支持任意中英文与方言实时还原",
+    },
+    "auto_match": {
+        "label": "自动贴合输入声线 · Auto-Match（Gen-2 v9.2 方案 C）",
+        "short": "自动贴合声线(v9.2)",
+        "engine": "v92",
+        "v9_voice": "auto_match",
+        "desc": "因果声纹预测网络直接从输入气声判断说话人性别与音高并映射至录音棚声线流形（1.2s 自动锁定防句中跳变）",
+    },
+    "custom_ref": {
+        "label": "自定义参考音频 · 零样本克隆本音 / 任意目标音色（上传 3–10s 原声）",
+        "short": "自定义零样本音色(v9.2)",
+        "engine": "v92",
+        "v9_voice": "custom_ref",
+        "desc": "上传任意 3–10 秒干净人声片段（本人过往正常录音或任意男女声），零样本实时克隆该目标音色！",
     },
 }
 
 MODE_META: Dict[str, Dict[str, Any]] = {
     "quality": {
-        "label": "Quality（v8 双路级联 + WavLM 感知精修最佳音质）",
-        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 + v8 CausalKNNMelRefiner",
+        "label": "Quality（推荐 · 双路 SSL 最佳音质）",
+        "encoders": "WavLM-base+ L6 + DistilHuBERT L2",
         "default_chunk_ms": 256,
-        "desc": "16.54h 多语种/方言预训练 + 不对称并行级联检索 + 冻结 Vocos 感知回环精修（去机械感与音色质感最佳，CPU RTF < 1.0）",
+        "desc": "双路滑窗因果 SSL（L=300ms, R=60ms）+ Gen-2 多说话人引擎 / v8 旗舰精修，CPU 稳定 RTF < 0.85",
     },
     "balanced": {
-        "label": "Balanced（低延迟均衡）",
-        "encoders": "DistilHuBERT L2 (16.54h v4/v8)",
+        "label": "Balanced（低延迟均衡 · 200ms 步长）",
+        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 / DistilHuBERT",
         "default_chunk_ms": 200,
-        "desc": "单路轻量因果模型，跨语种自然流畅、速度极快（CPU RTF ≈ 0.56）",
+        "desc": "200ms 步长均衡延迟与顺滑度（v8 旗舰音色切换单路 DistilHuBERT 加速，v9.1/v9.2 保持全双路音质）",
     },
     "fast": {
-        "label": "Fast（100ms 极速流式）",
-        "encoders": "DistilHuBERT L2 (stride=2)",
+        "label": "Fast（100ms 低延迟流式）",
+        "encoders": "100ms 小块因果流式",
         "default_chunk_ms": 100,
-        "desc": "100ms 超小分块步长 + 半密度码本，适合低延迟交互（CPU RTF ≈ 0.85）",
-    },
-    "multilingual": {
-        "label": "Multilingual（147 语种底座 · 男声）",
-        "encoders": "mHuBERT-147 L6 (16.54h v4)",
-        "default_chunk_ms": 200,
-        "desc": "147 语种无监督语音底座，天然语言/方言无关（自动使用男声多语种码本，CPU RTF ≈ 0.74）",
+        "desc": "100ms 极速分块步长，适合超低延迟实时交互测试",
     },
 }
 
 
 def _ensure_pair3_clip() -> tuple[Optional[Path], Optional[Path]]:
-    """Create a 10s held-out clip from pair 3 on demand for fast web testing."""
     out_b = PRESET_CACHE_DIR / "pair3_breath_10s.wav"
     out_n = PRESET_CACHE_DIR / "pair3_normal_10s.wav"
     if out_b.exists():
@@ -103,18 +153,14 @@ def _ensure_pair3_clip() -> tuple[Optional[Path], Optional[Path]]:
     src_n = REPO_ROOT / "dataset" / "aidataset" / "audio_normal_3.wav"
     if not src_b.exists():
         return None, None
-    if not out_b.exists():
-        info = sf.info(str(src_b))
-        start = int(info.samplerate * 2.0)
-        frames = int(info.samplerate * 10.0)
-        y, sr = sf.read(str(src_b), start=start, frames=frames, dtype="float32")
-        if y.ndim > 1:
-            y = y.mean(axis=1)
-        sf.write(str(out_b), y, sr, subtype="PCM_16")
+    info = sf.info(str(src_b))
+    start = int(info.samplerate * 2.0)
+    frames = int(info.samplerate * 10.0)
+    y, sr = sf.read(str(src_b), start=start, frames=frames, dtype="float32")
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+    sf.write(str(out_b), y, sr, subtype="PCM_16")
     if src_n.exists() and not out_n.exists():
-        info = sf.info(str(src_n))
-        start = int(info.samplerate * 2.0)
-        frames = int(info.samplerate * 10.0)
         y, sr = sf.read(str(src_n), start=start, frames=frames, dtype="float32")
         if y.ndim > 1:
             y = y.mean(axis=1)
@@ -130,8 +176,8 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
         presets["breath_9"] = {
             "id": "breath_9",
             "title": "留出测试句 · 乌鸦喝水",
-            "subtitle": "3.4s 真实气声（含真实正常声对照）",
-            "tag": "有参考原声",
+            "subtitle": "3.4s 真实男声气声（含正常声对照）",
+            "tag": "真实气声",
             "input_path": b9,
             "ref_path": n9 if n9.exists() else None,
         }
@@ -147,41 +193,30 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
             "ref_path": None,
         }
 
-    p3_b, p3_n = _ensure_pair3_clip()
-    if p3_b is not None:
-        presets["pair3_10s"] = {
-            "id": "pair3_10s",
-            "title": "连续朗读 · 10 秒长句片段",
-            "subtitle": "10.0s 连续气声片段（含正常声对照）",
-            "tag": "长句流式",
-            "input_path": p3_b,
-            "ref_path": p3_n,
-        }
-
     studio_dir = REPO_ROOT / "dataset" / "studio_eval"
     studio_specs = [
         (
             "studio_zh_aishell3",
-            "优质数据集 · 录音棚普通话 (AISHELL-3)",
-            "4.5s 留出测试女声（含录音棚原声对照）",
-            "优质中文",
+            "优质数据集 · 录音棚普通话女声 (AISHELL-3)",
+            "4.5s 留出测试女声（可测同性别与女转男！）",
+            "优质女声",
         ),
         (
             "studio_tw_male",
             "优质数据集 · 录音棚温润男声 (台湾国语)",
-            "6.3s 留出测试男声（含录音棚原声对照）",
+            "6.3s 留出测试男声（可测同性别与男转女！）",
             "优质男声",
         ),
         (
             "studio_expr_male",
             "优质数据集 · 录音棚英文表现力 (Expresso)",
-            "5.0s 留出测试英文（含录音棚原声对照）",
+            "5.0s 留出测试英文（跨语种音色还原）",
             "优质英文",
         ),
         (
             "studio_yue_fleurs",
             "优质数据集 · 粤语方言 (FLEURS)",
-            "6.2s 留出测试粤语（含正常声对照）",
+            "6.2s 留出测试粤语（零文本方言泛化）",
             "方言泛化",
         ),
     ]
@@ -197,19 +232,100 @@ def _get_presets() -> Dict[str, Dict[str, Any]]:
                 "input_path": w_path,
                 "ref_path": c_path if c_path.exists() else None,
             }
+
+    p3_b, p3_n = _ensure_pair3_clip()
+    if p3_b is not None:
+        presets["pair3_10s"] = {
+            "id": "pair3_10s",
+            "title": "连续朗读 · 10 秒长句片段",
+            "subtitle": "10.0s 连续气声片段（含正常声对照）",
+            "tag": "长句流式",
+            "input_path": p3_b,
+            "ref_path": p3_n,
+        }
     return presets
 
 
-def _get_engine(mode: str, voice: str = "studio_female") -> StreamingArtificialLarynx:
+def _get_shared_backbones():
+    """Return already-loaded (enc_wlbp, enc_dh2, vocos) if any engine has loaded them to save RAM."""
+    enc_w, enc_d, voc = None, None, None
+    for eng in _ENGINE_CACHE.values():
+        if hasattr(eng, "enc_wlbp") and enc_w is None:
+            enc_w = eng.enc_wlbp
+        if hasattr(eng, "enc_dh2") and enc_d is None:
+            enc_d = eng.enc_dh2
+        if hasattr(eng, "encoders") and isinstance(eng.encoders, dict):
+            if "wlbp6" in eng.encoders and enc_w is None:
+                enc_w = eng.encoders["wlbp6"]
+            if "dh2" in eng.encoders and enc_d is None:
+                enc_d = eng.encoders["dh2"]
+        if hasattr(eng, "vocos") and voc is None:
+            voc = eng.vocos
+    return enc_w, enc_d, voc
+
+
+def _get_engine(mode: str, voice: str) -> Any:
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Unsupported mode: {mode}")
     if voice not in VOICE_META:
         raise HTTPException(status_code=400, detail=f"Unsupported voice: {voice}")
-    if mode not in _ENGINE_CACHE:
-        _ENGINE_CACHE[mode] = StreamingArtificialLarynx(mode=mode, voice=voice, device="cpu")
-    else:
-        _ENGINE_CACHE[mode].set_voice(voice)
-    return _ENGINE_CACHE[mode]
+
+    vmeta = VOICE_META[voice]
+    eng_kind = vmeta["engine"]
+    ckpt_dir = Path(DEFAULT_CKPT_DIR)
+
+    if eng_kind == "v8":
+        key = f"v8_{mode}"
+        if key not in _ENGINE_CACHE:
+            _ENGINE_CACHE[key] = StreamingArtificialLarynx(mode=mode, voice="studio_female", device="cpu")
+        else:
+            _ENGINE_CACHE[key].set_voice("studio_female")
+        return _ENGINE_CACHE[key]
+
+    enc_w, enc_d, voc = _get_shared_backbones()
+    if eng_kind == "v91":
+        ckpt_p = ckpt_dir / "larynx_v91_cfm.pt"
+        if not ckpt_p.exists():
+            ckpt_p = ckpt_dir / "larynx_v9_cfm.pt"
+        if not ckpt_p.exists():
+            # Graceful fallback to v9.2 if v9.1 not present
+            eng_kind = "v92"
+        else:
+            if "v91" not in _ENGINE_CACHE:
+                _ENGINE_CACHE["v91"] = StreamingArtificialLarynxV9(
+                    voice=vmeta["v9_voice"],
+                    ckpt_path=str(ckpt_p),
+                    voice_bank_path=str(ckpt_dir / "v9_studio_voice_bank.pt"),
+                    n_steps=4,
+                    cfg_scale=1.0,
+                    infer_sigma_0=0.15,
+                    device="cpu",
+                    shared_enc_wlbp=enc_w,
+                    shared_enc_dh2=enc_d,
+                    shared_vocos=voc,
+                )
+            else:
+                _ENGINE_CACHE["v91"].set_voice(vmeta["v9_voice"])
+            return _ENGINE_CACHE["v91"]
+
+    # v9.2 SF-Harmonic Refiner (female / auto_match / custom_ref)
+    ckpt_p = ckpt_dir / "larynx_v92_sf.pt"
+    if not ckpt_p.exists():
+        ckpt_p = ckpt_dir / "larynx_v91_cfm.pt"
+    if "v92" not in _ENGINE_CACHE:
+        init_v = vmeta["v9_voice"] if vmeta["v9_voice"] != "custom_ref" else "auto_match"
+        _ENGINE_CACHE["v92"] = StreamingArtificialLarynxV9(
+            voice=init_v,
+            ckpt_path=str(ckpt_p),
+            voice_bank_path=str(ckpt_dir / "v9_studio_voice_bank.pt"),
+            device="cpu",
+            shared_enc_wlbp=enc_w,
+            shared_enc_dh2=enc_d,
+            shared_vocos=voc,
+        )
+    elif vmeta["v9_voice"] != "custom_ref":
+        _ENGINE_CACHE["v92"].set_voice(vmeta["v9_voice"])
+    return _ENGINE_CACHE["v92"]
 
 
 def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
@@ -268,7 +384,8 @@ def index():
 def health():
     return {
         "status": "ok",
-        "loaded_modes": list(_ENGINE_CACHE.keys()),
+        "version": "5.0.0-gen2",
+        "loaded_engines": list(_ENGINE_CACHE.keys()),
         "modes": MODE_META,
         "voices": VOICE_META,
         "sample_rate": SR,
@@ -278,18 +395,17 @@ def health():
 @app.get("/api/presets")
 def list_presets():
     presets = _get_presets()
-    items = []
-    for pid, meta in presets.items():
-        items.append(
-            {
-                "id": pid,
-                "title": meta["title"],
-                "subtitle": meta["subtitle"],
-                "tag": meta["tag"],
-                "audio_url": f"/api/presets/{pid}/audio",
-                "reference_url": f"/api/presets/{pid}/reference" if meta["ref_path"] else None,
-            }
-        )
+    items = [
+        {
+            "id": pid,
+            "title": meta["title"],
+            "subtitle": meta["subtitle"],
+            "tag": meta["tag"],
+            "audio_url": f"/api/presets/{pid}/audio",
+            "reference_url": f"/api/presets/{pid}/reference" if meta["ref_path"] else None,
+        }
+        for pid, meta in presets.items()
+    ]
     return {"presets": items, "modes": MODE_META, "voices": VOICE_META}
 
 
@@ -298,9 +414,8 @@ def get_preset_audio(preset_id: str):
     presets = _get_presets()
     if preset_id not in presets:
         raise HTTPException(status_code=404, detail="Preset not found")
-    path: Path = presets[preset_id]["input_path"]
     return FileResponse(
-        str(path),
+        str(presets[preset_id]["input_path"]),
         headers={"Cache-Control": "no-transform, public, max-age=3600"},
     )
 
@@ -310,9 +425,8 @@ def get_preset_reference(preset_id: str):
     presets = _get_presets()
     if preset_id not in presets or presets[preset_id]["ref_path"] is None:
         raise HTTPException(status_code=404, detail="Reference audio not found")
-    path: Path = presets[preset_id]["ref_path"]
     return FileResponse(
-        str(path),
+        str(presets[preset_id]["ref_path"]),
         media_type="audio/wav",
         headers={"Cache-Control": "no-transform, public, max-age=3600"},
     )
@@ -328,6 +442,8 @@ def _run_streaming_job(
     chunk_ms: int,
     source_name: str,
     ref_url: Optional[str],
+    custom_ref_wav: Optional[Path] = None,
+    custom_ref_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     if dur_s < 0.08:
         raise HTTPException(status_code=400, detail="音频时长过短（至少需要 0.1 秒）")
@@ -335,10 +451,15 @@ def _run_streaming_job(
         raise HTTPException(status_code=400, detail="单次测试音频请控制在 60 秒以内")
 
     t0 = time.perf_counter()
+    custom_f0_hz: Optional[float] = None
     with _ENGINE_LOCK:
         engine = _get_engine(mode, voice)
-        eff_voice = engine.voice
-        eng_ver = engine.engine_version
+        if voice == "custom_ref":
+            if custom_ref_wav is None or not custom_ref_wav.exists():
+                raise HTTPException(status_code=400, detail="选择“自定义参考音频”时，请先上传一段 3–10 秒干净原声。")
+            ref_info = engine.set_reference_audio(str(custom_ref_wav), label="custom_ref")
+            custom_f0_hz = ref_info.get("f0_hz")
+        eng_ver = getattr(engine, "engine_version", "v9")
         _, rtf, avg_chunk_ms = engine.process_file_streaming(
             str(in_wav),
             str(out_wav),
@@ -351,7 +472,14 @@ def _run_streaming_job(
     out_info = sf.info(str(out_wav))
     sample_diff = abs(in_info.frames - out_info.frames)
 
-    v_label = VOICE_META.get(eff_voice, {}).get("label", eff_voice)
+    v_meta = VOICE_META.get(voice, {})
+    v_label = v_meta.get("label", voice)
+    v_short = v_meta.get("short", voice)
+    if voice == "custom_ref" and custom_ref_name:
+        hz_s = f" · {custom_f0_hz:.0f}Hz" if custom_f0_hz else ""
+        v_label = f"自定义零样本克隆 · {custom_ref_name}{hz_s}"
+        v_short = f"克隆:{custom_ref_name[:10]}"
+
     return {
         "run_id": run_id,
         "source_name": source_name,
@@ -361,8 +489,9 @@ def _run_streaming_job(
         "metrics": {
             "mode": mode,
             "mode_label": MODE_META[mode]["label"],
-            "voice": eff_voice,
+            "voice": voice,
             "voice_label": v_label,
+            "voice_short": v_short,
             "engine_version": eng_ver,
             "encoders": MODE_META[mode]["encoders"],
             "chunk_ms": chunk_ms,
@@ -386,8 +515,8 @@ def convert_preset(
 ):
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}")
-    if voice not in VOICE_META:
-        raise HTTPException(status_code=400, detail=f"Invalid voice: {voice}")
+    if voice not in VOICE_META or voice == "custom_ref":
+        raise HTTPException(status_code=400, detail=f"Invalid voice for GET preset: {voice}")
     chunk_ms = max(64, min(512, int(chunk_ms)))
     presets = _get_presets()
     if preset_id not in presets:
@@ -408,6 +537,7 @@ async def convert_audio(
     chunk_ms: int = Form(256),
     preset_id: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
+    ref_file: Optional[UploadFile] = File(None),
 ):
     if mode not in MODE_META:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}")
@@ -445,7 +575,43 @@ async def convert_audio(
     else:
         raise HTTPException(status_code=400, detail="请先选择一个样例、上传音频或录制麦克风声音")
 
-    return _run_streaming_job(run_id, in_wav, out_wav, dur_s, mode, voice, chunk_ms, source_name, ref_url)
+    custom_ref_wav: Optional[Path] = None
+    custom_ref_name: Optional[str] = None
+    if voice == "custom_ref":
+        if ref_file is None or not ref_file.filename:
+            raise HTTPException(status_code=400, detail="请上传一段 3–10 秒干净参考音频用于零样本克隆音色")
+        rsuf = Path(ref_file.filename).suffix or ".bin"
+        ref_raw = OUTPUT_DIR / f"{run_id}_ref_raw{rsuf}"
+        rdata = await ref_file.read()
+        if not rdata:
+            raise HTTPException(status_code=400, detail="参考音频文件为空")
+        ref_raw.write_bytes(rdata)
+        custom_ref_wav = OUTPUT_DIR / f"{run_id}_ref.wav"
+        try:
+            ref_dur = _decode_to_wav_24k(ref_raw, custom_ref_wav)
+            if ref_dur < 0.5:
+                raise HTTPException(status_code=400, detail="参考音频时长过短（建议 3–10 秒清晰人声）")
+        finally:
+            ref_raw.unlink(missing_ok=True)
+        custom_ref_name = ref_file.filename
+
+    try:
+        return _run_streaming_job(
+            run_id,
+            in_wav,
+            out_wav,
+            dur_s,
+            mode,
+            voice,
+            chunk_ms,
+            source_name,
+            ref_url,
+            custom_ref_wav=custom_ref_wav,
+            custom_ref_name=custom_ref_name,
+        )
+    finally:
+        if custom_ref_wav is not None:
+            custom_ref_wav.unlink(missing_ok=True)
 
 
 @app.get("/api/outputs/{filename}")
