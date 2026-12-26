@@ -12,27 +12,31 @@
 3. **必须是真正实时流式的“音频输入 → 音频输出”（`Audio -> Audio`）**：
    - 必须采用**因果（Causal）小窗/逐帧流式处理**（例如 `20ms–100ms` 步长输入并实时吐出对应音频块），端侧 CPU 上须以 **`RTF < 1.0`** 为硬性实时性目标。
    - 不局限于纯黑盒端到端大模型：鼓励通过**频谱差异分析 + 声源-滤波器（Source-Filter）重建 + 定向基频（F0）与谐波激励补充**、因果特征匹配（流式 kNN / 因果桥接网络）或轻量实时 DSP + Vocoder 混合架构实现。
-4. **已验证的真流式主线（Gen-2 Multi-Speaker `v9.1`/`v9.2` + Flagship `v8`，8 轮独立盲听验证）**：
+4. **已验证的真流式主线（`v10.1` RAG-Larynx 多说话人旗舰 + `v8` 纯录音棚女声旗舰，10 轮独立盲听验证）**：
    - 已彻底废除旧版 Edge-TTS 记忆码本 + 单向 Viterbi + 非因果整句 Vocos 解码；
-   - `v8` 检索增强基线已封版为 Git Tag `v8.0-knn-baseline`，保留其纯真人录音棚女声旗舰引擎 `v8 studio_female`（`SSB0005` 零 `aidataset` 污染 + `WavLM-L6` 感知回环精修，Round 7/8 独立盲听 `4.198 / 4.168` 全胜）；
-   - **Gen-2 零码本多说话人主线（利用全部 16.54h / 1,802 说话人 `pseudo_whisper_v1` + `aidataset`，彻底消除旧 `aidataset` 音色限制与单说话人码本瓶颈）**：
-     - **`v9.1` Multi-Speaker Causal CFM（27 MB）**：严格因果 24-d GRL 说话人无关音素瓶颈 + 相对 F0/UV/能量前端 `CausalContentProsodyV9` + 4 步先验锚定因果 `CausalMelCFMV9` + 跨说话人换声 Stage-2（冻结 `Vocos` + `WavLM-SV` + `MPD/MRD`），精选数据集录音棚男声 `zh_warm_male` (`SSB0629`) / `zh_deep_male` (`SSB0623`) / `en_studio_male` (`lt_8630`) 在 Round 7 盲听达 **`3.790/5.0`**（台湾男声 `4.05`、跨性别女转男 `3.95`、英文 `3.85`，较 `v8` 男声显著跃升，CPU `RTF = 0.75`）；
-     - **`v9.2` Source-Filter Harmonic Causal Refiner（25 MB）**：在 `v9` 前端与 `CausalMelRefinerV92` 中注入精确匹配 Vocos 100-bin Mel 的解析谐波梳与亚基频抑制掩码 `compute_harmonic_comb()`，一步确定性有状态因果精修（零高斯噪声、逐比特对齐 `max_err = 3.87e-7`、CPU **`RTF = 0.61`**），支持多音色录音棚女声（`SSB0395` / `SSB0005` / `Expresso`）、`auto_match` 方案 C 因果自适应声线匹配（1.2s 防跳变声纹锁定）及 **`set_reference_audio()` 零样本 3–10s 自定义参考音频克隆**；
-     - Web 测试台统一共享 1 份冻结 `WavLM-base+ L6` + `DistilHuBERT L2` + `Vocos 24kHz` 底座，实现 9 档音色（含旗舰 `v8` 女声、`v9.1` 录音棚男声群、`v9.2` 录音棚女声/自适应匹配/零样本克隆）`< 5ms` 内存热切换，全模式严格 `diff = 0 smp`、`RTF < 1.0`。
+   - **`v10.1` RAG-Larynx 通用多说话人检索增强精修引擎（当前主力，16.54h / 1,802 说话人全量训练）**：
+     - 发现并消除 `DistilHuBERT L2` / `WavLM L6` 原始特征中的强说话人均值偏置（减去 `0.85 * mu_s` 后随机跨人余弦从 `0.213 -> 0.008`），构建严格因果双路联合音素查询网络 `DualSSLPhoneticQueryNetV10`（23 MB 一套模型统一支持所有真人音色）；
+     - 结合真人高 HNR 录音棚声库（`SSB0395` / `SSB0758` / `SSB0394` / `SSB0623`）的非对称级联 Soft-kNN 检索 + 解析 Vocos-Mel 谐波梳 + 辅音直通旁路（`w_ssl` 25% modality dropout）一步确定性因果精修网络 `UniversalRAGMelRefinerV10`（逐比特对齐 `err = 0.00e+00`，`diff = 0 smp`，CPU `RTF = 0.75–0.85`）；
+     - **Round 9 & Round 10 零上下文独立多模态盲听（每轮 30 条匿名音频）**：
+       - 温婉播音女声 `zh_warm_female` (`SSB0395`)：**`4.095`（Round 9 #1，超出 `v8` +0.385）/ `4.165`（Round 10，音色 `4.22` #1、自然度 `4.16` #1、手机实录 `4.05` #1、台湾国语 `4.425` #1、英语 `4.375` #1）**；
+       - 醇厚播音男声 `zh_warm_male_394` (`SSB0394`)：**`3.865`**、磁性低沉男声 `zh_deep_male` (`SSB0623`)：**`3.940`（R9 #2）/ `3.855`（R10）**，较旧版 `v9.1` 男声（`3.085`）暴涨 **`+0.78 ~ +0.85` MOS**，彻底消除电子机械感；
+       - 支持 **`set_reference_audio()` 零样本 5–30s 自定义参考音频实时构建微型声库克隆**（CPU `RTF = 0.66`）；
+   - **`v8` 经典清亮录音棚女声旗舰（Git Tag `v8.0-knn-baseline`）**：保留 `v8 studio_female`（`SSB0005` 零 `aidataset` 污染 + `WavLM-L6` 感知回环精修，Round 10 盲听 `4.180`），与 `v10.1` 共享同一份冻结 `WavLM-L6` + `DistilHuBERT-L2` + `Vocos 24kHz` 底座零冗余切换；
+   - Web 测试台 v6.0 精简为 6 档高分生产音色（5 档真人录音棚男女声 + 1 档自定义零样本克隆），全模式严格 `diff = 0 smp`、`RTF < 1.0`。
 
 ---
 
 ## 2. 仓库代码导览
 
 - **核心实时流式引擎与模型（当前主线）**：
-  - `src/larynx_v9_models.py`：Gen-2 零码本多说话人模型（`compute_harmonic_comb` 解析 Vocos-Mel 谐波梳、`AdaptiveTimbreNet` 因果声纹估计、`CausalContentProsodyV9` 24-d GRL 音素与韵律前端、`CausalMelCFMV9` 4 步因果流匹配解码器、`CausalMelRefinerV92` 一步确定性有状态因果声源滤波精修器）
-  - `src/stream_larynx_v9.py`：`StreamingArtificialLarynxV9`（自动兼容加载 `v9.2` 一步精修与 `v9.1` CFM 权重，支持共享 SSL/Vocos 底座、6 档精选录音棚音色、带 1.2s 声纹锁定的 `auto_match` 及 `set_reference_audio()` 零样本 3–10s 参考音频克隆，严格 `diff = 0 smp`、`RTF = 0.61–0.75`）
+  - `src/larynx_v10_models.py`：`v10.1` RAG-Larynx 核心模型（`DualSSLPhoneticQueryNetV10` 说话人去中心化双路联合音素查询 + 96-d GRL 瓶颈 + 韵律前端、`UniversalRAGMelRefinerV10` 检索增强 + 解析谐波梳 + `w_ssl` 辅音旁路一步确定性因果精修器）
+  - `src/stream_larynx_v10.py`：`StreamingArtificialLarynxV10`（`v10.1` 真逐块流式引擎，支持共享 SSL/Vocos 底座、静音帧剪枝与 36k 活跃帧限幅、多音色录音棚声库热切换及 `set_reference_audio()` 零样本 5–30s 参考音频微型声库克隆，严格 `diff = 0 smp`、`RTF = 0.66–0.85`）
   - `src/larynx_models.py`：`SuperCausalMemF0Net`（v4/v6/v8 主线，逐帧 `ChannelLayerNorm` + 有状态 `forward_step()`）、`CausalKNNMelRefiner`（v8 `hid=256` 因果残差梅尔精修网络）、以及兼容保留的 `FastCausalMemF0Net`（v2）
-  - `src/stream_larynx.py`：`StreamingArtificialLarynx`（v8 旗舰录音棚女声检索增强真逐块流式引擎，支持 v6/v4/v2 向后兼容，严格 `diff = 0 smp`）
-  - `scripts/extract_v9_features_colab.py`：Gen-2 全量 12 分片 + `aidataset` 滑窗 SSL + Clean SSL + Vocos Mel + Praat F0/UV + WavLM-SV 512-d 说话人嵌入特征提取与录音棚音色库构建器
-  - `scripts/train_larynx_v9_cfm.py`：Gen-2 `v9.1` 三阶段（Stage 1A GRL 前端 -> Stage 1B 100% RAM 缓存 OT-CFM -> Stage 2 跨说话人换声 + 冻结 Vocos/WavLM-SV/GAN）Colab GPU 训练器
-  - `scripts/train_larynx_v92_sf.py`：Gen-2 `v9.2` 两阶段（Stage 1A 解析谐波梳前端 -> Stage 2 一步确定性 `CausalMelRefinerV92` + 冻结 Vocos/WavLM-L6/WavLM-SV/GAN + 实时 F0/HNR 验证）Colab GPU 训练器
-  - `scripts/eval_v9_blind.py`：Gen-2 多音色真流式盲听音频生成与 RTF 基准脚本
+  - `src/stream_larynx.py`：`StreamingArtificialLarynx`（v8 旗舰录音棚女声检索增强真逐块流式引擎，支持共享 SSL/Vocos 底座及 v6/v4/v2 向后兼容，严格 `diff = 0 smp`）
+  - `src/larynx_v9_models.py` / `src/stream_larynx_v9.py`：Gen-2 `v9.1`/`v9.2` 零码本多说话人历史实验线（提供 `compute_harmonic_comb` 与 `_estimate_f0_stats_np` 公共工具函数）
+  - `scripts/train_larynx_v10_rag.py` / `scripts/eval_v10_blind.py`：`v10` / `v10.1` RAG-Larynx 全量 Colab GPU 两阶段训练器（Stage 1 说话人去中心化双路查询 + Stage 2 跨说话人检索精修 + 冻结 Vocos/WavLM-L6/WavLM-SV/GAN）与真流式盲听生成脚本
+  - `scripts/extract_v9_features_colab.py`：全量 12 分片 + `aidataset` 滑窗 SSL + Clean SSL + Vocos Mel + Praat F0/UV + WavLM-SV 512-d 说话人嵌入特征提取器
+  - `scripts/train_larynx_v9_cfm.py` / `scripts/train_larynx_v92_sf.py` / `scripts/eval_v9_blind.py`：Gen-2 `v9.1`/`v9.2` 历史训练与评测脚本
   - `scripts/extract_v3_features_colab.py` / `scripts/train_larynx_v4_knn.py` / `scripts/train_larynx_v6_knn_refiner.py` / `scripts/train_larynx_v8_studio_refiner.py`：v4/v6/v8 检索增强主线特征提取与训练脚本
   - `scripts/eval_larynx_suite.py`：6 场景客观声学评测器（`UTMOS22Strong`、`HNR`、`Mel-L1`、`MCD`、`F0_r`、`UV`、CPU `RTF`、接缝二阶导）
   - `scripts/build_larynx.py`：v2 经典真实配对对齐与训练脚本（保留兼容参考）
@@ -42,7 +46,7 @@
   - `manifests/pseudo_whisper_v1_summary.json` + `manifests/pseudo_whisper_v1_manifest.jsonl.gz`：`pseudo_whisper_v1` 全量元信息、分片 SHA-256、Drive File ID 与 12,000 条逐样本随机化合成参数清单（0.69 MB，随 Git 托管）
   - `test_larynx_stream.py`：端到端真流式基准测试（支持 `--mode` 与 `--voice`，校验 `RTF < 1.0`、精确样本对齐、接缝二阶导爆音率）
 - **Web 实时测试台**：
-  - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI v5.0 Gen-2 多音色实时测试台，支持 7 组内置样例、9 档音色热切换含自定义 3–10s 参考音频零样本克隆、上传音频、浏览器麦克风录音、双波形 A/B 试听对照与实时 RTF 遥测）
+  - `web_app/app.py` + `web_app/static/{index.html,styles.css,app.js}`（FastAPI v6.0 旗舰多音色实时测试台，共享 1 份冻结 SSL+Vocos 底座，提供 7 组内置样例与 6 档精选音色含自定义 5–30s 参考音频实时克隆、上传音频、浏览器麦克风录音、双波形 A/B 试听对照与实时 RTF 遥测）
 - **配套真实对照数据**：
   - Git 仓库托管（共 210 MB）：
     - `dataset/aidataset/audio_breath_{1,2,3}.wav` vs `dataset/aidataset/audio_normal_{1,2,3}.wav`（有效配对 ~8.9 分钟，49,912 帧）
@@ -87,8 +91,14 @@
 ```text
 My Drive/Colab/ (ID: 1DTKAMJ6j-xAwQlmdNxUYAoh2d9ydlSFJ)
 └── voice-enhancement/ (ID: 1L99nBBYHFzlUdjvacYAf-qF-6BMPW9VF)  [已挂载为项目资源]
-    ├── checkpoints/ (ID: 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws)   # 已备份 Gen-2 v9.1/v9.2 (3 文件, 52.5 MB) + v8 主线 (5 文件, 142 MB) + v6/v4 主线 (9 文件, 148 MB) + v2 兼容基线 (7 文件, 245 MB)
-    │   ├── [Gen-2 v9.1 / v9.2 零码本多说话人主线 — 16.54h / 1,802 说话人训练，支持精选录音棚男女声 + Auto-Match + 零样本克隆]
+    ├── checkpoints/ (ID: 1ctmF2AF8ZCKXFnRIAkY-9KYLM36-W_Ws)   # 已备份 v10.1 RAG-Larynx (5 文件, 576 MB) + Gen-2 v9.1/v9.2 (3 文件, 52.5 MB) + v8 主线 (5 文件, 142 MB) + v6/v4 主线 (9 文件, 148 MB) + v2 兼容基线 (7 文件, 245 MB)
+    │   ├── [v10.1 RAG-Larynx 旗舰多说话人主线 — 16.54h / 1,802 说话人训练，Round 9/10 盲听女声 4.165 / 男声 3.865–3.940 + 零样本克隆]
+    │   ├── larynx_v101_rag.pt                   (ID: 1H-5CIiWrGtKNfwHYJv1orXMtEnKlxo7P, 23 MB, 通用双路检索+谐波梳精修主权重)
+    │   ├── larynx_v10_cb_zh_warm_female.pt      (ID: 1RLVJW0le_w15ZexIasPNBMd3i0CF8ny6, 161 MB, SSB0395 温婉播音女声, 盲听 4.165)
+    │   ├── larynx_v10_cb_zh_clear_female.pt     (ID: 1iiku1VM7lEjLpItq7TlFRFEX88eN93fq, 145 MB, SSB0758 清澈播音女声, 盲听 3.970)
+    │   ├── larynx_v10_cb_zh_warm_male_394.pt    (ID: 1j1vNnGV0Ogj4ECVFp8V43C7DwqRrH_uf, 118 MB, SSB0394 醇厚播音男声, 盲听 3.865)
+    │   ├── larynx_v10_cb_zh_deep_male.pt        (ID: 1iJrmPnIfv2H7UIIBhNJWmxpvmibpTGbu, 129 MB, SSB0623 磁性低沉男声, 盲听 3.855–3.940)
+    │   ├── [Gen-2 v9.1 / v9.2 历史零码本多说话人实验线]
     │   ├── larynx_v91_cfm.pt                    (ID: 1Fj-33vUaqB2O1d7-fB6TH1bB_lSu4lCp, 27 MB, Round 7 男声 3.79/5.0)
     │   ├── larynx_v92_sf.pt                     (ID: 1K5pkrlNVukBFC4OSAT-v-afAmTwMSRVF, 25 MB, Round 8 声源滤波 RTF 0.61)
     │   ├── v9_studio_voice_bank.pt              (ID: 1SKf9PshznpgCLmLkxVHMqKl9c7vFye3W, 541 KB, 6 精选 + 159 录音棚声纹库)

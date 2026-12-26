@@ -443,10 +443,10 @@
     state.history.forEach((run) => {
       const row = document.createElement("div");
       row.className = "history-row" + (run.run_id === state.activeRunId ? " active" : "");
-      const vTag = run.metrics.voice_short || run.metrics.voice || "studio_female";
+      const vTag = run.metrics.voice_short || run.metrics.voice || "zh_warm_female";
       row.innerHTML = `
         <div class="history-main">${run.source_name}</div>
-        <div class="history-meta">${vTag} · ${run.metrics.engine_version || ""} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
+        <div class="history-meta">${vTag} · ${run.metrics.chunk_ms}ms · RTF ${run.metrics.rtf.toFixed(3)} · ${run.metrics.audio_s.toFixed(2)}s</div>
       `;
       row.addEventListener("click", () => renderRun(run));
       el.historyList.appendChild(row);
@@ -470,7 +470,7 @@
   // Convert
   el.convertBtn.addEventListener("click", async () => {
     showError("");
-    const voiceVal = el.voiceSelect ? el.voiceSelect.value : "studio_female";
+    const voiceVal = el.voiceSelect ? el.voiceSelect.value : "zh_warm_female";
     const form = new FormData();
     form.append("mode", el.modeSelect.value);
     form.append("voice", voiceVal);
@@ -478,7 +478,7 @@
 
     if (voiceVal === "custom_ref") {
       if (!state.uploadedRefFile) {
-        showError("已选择“自定义参考音频”，请先上传一段 3–10 秒干净原声用于克隆目标音色。");
+        showError("已选择“自定义音色”，请先上传一段 5–30 秒清晰原声用于实时克隆目标音色。");
         return;
       }
       form.append("ref_file", state.uploadedRefFile, state.uploadedRefFile.name);

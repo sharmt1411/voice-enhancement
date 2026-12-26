@@ -1,13 +1,15 @@
 """
-FastAPI Web Test Workbench for Software Artificial Larynx (软件版人工喉 · Gen-2 Multi-Voice).
+FastAPI Web Test Workbench for Software Artificial Larynx (软件版人工喉 · v6.0 旗舰多音色实时测试台).
 
 Unified Real-Time Streaming Backend sharing ONE frozen SSL + Vocos backbone in RAM:
-  - Flagship v8 Pure-Studio Female (`studio_female`: SSB0005, blind eval 4.18/5.0)
-  - Gen-2 v9.1 Zero-kNN Multi-Speaker Causal CFM Studio Males (`zh_warm_male` SSB0629 3.79/5.0,
-    `zh_deep_male` SSB0623 105Hz, `en_studio_male` LibriTTS-R)
-  - Gen-2 v9.2 Zero-kNN Source-Filter Harmonic Refiner (`zh_warm_female` SSB0395,
-    `zh_bright_female_v92` SSB0005, `en_studio_female` Expresso, `auto_match` Scheme-C adaptive
-    voice matching with anti-drift speaker lock, and `custom_ref` zero-shot 3-10s voice cloning!)
+  - RAG-Larynx v10.1 Universal Multi-Speaker Retrieval-Augmented Refiner:
+      * `zh_warm_female`  : 温婉播音女声 (SSB0395, Round 9 #1 4.095 / Round 10 4.165, phone/EN/TW #1)
+      * `zh_clear_female` : 清澈播音女声 (SSB0758, Round 10 3.970, studio_zh 4.40 #1)
+      * `zh_warm_male`    : 醇厚播音男声 (SSB0394, Round 10 3.865, +0.78 over old v9.1 male)
+      * `zh_deep_male`    : 磁性低沉男声 (SSB0623, Round 9 3.940 / Round 10 3.855, +0.85 over old male)
+      * `custom_ref`      : 自定义参考音频零样本实时克隆 (上传 5–30s 清晰原声，现场构建微型声库)
+  - Flagship v8 Pure-Studio Female:
+      * `studio_female`   : 清亮录音棚女声 (SSB0005, Round 10 4.180, classic crisp studio timbre)
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from stream_larynx import DEFAULT_CKPT_DIR, SR, StreamingArtificialLarynx  # noqa: E402
-from stream_larynx_v9 import StreamingArtificialLarynxV9  # noqa: E402
+from stream_larynx_v10 import StreamingArtificialLarynxV10  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent
 STATIC_DIR = WEB_DIR / "static"
@@ -44,7 +46,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 PRESET_CACHE_DIR = OUTPUT_DIR / "presets"
 PRESET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="软件版人工喉 · Gen-2 多音色实时流式测试台", version="5.0.0")
+app = FastAPI(title="软件版人工喉 · 实时流式测试台", version="6.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -57,89 +59,68 @@ _ENGINE_CACHE: Dict[str, Any] = {}
 _ENGINE_LOCK = threading.Lock()
 
 VOICE_META: Dict[str, Dict[str, Any]] = {
+    "zh_warm_female": {
+        "label": "温婉播音女声（综合推荐 · 手机/中英/方言最佳）",
+        "short": "温婉播音女声",
+        "engine": "v101",
+        "v10_voice": "zh_warm_female",
+        "desc": "真人录音棚女声检索增强 + 实时声源谐波精修，手机实录气声、普通话、港台腔与英语综合表现自然无机械感",
+    },
     "studio_female": {
-        "label": "录音棚清亮女声 · SSB0005（v8 旗舰 · 盲听 4.18/5.0 推荐）",
-        "short": "录音棚女声(v8旗舰)",
+        "label": "清亮录音棚女声（推荐 · 经典清脆女声）",
+        "short": "清亮录音棚女声",
         "engine": "v8",
-        "v9_voice": None,
-        "desc": "100% 真人录音棚女声检索增强 + 冻结 Vocos 感知回环精修（Round 7/8 独立盲听 4.18/5.0 全胜，零机械感、通透自然）",
+        "v10_voice": None,
+        "desc": "明亮清脆的录音棚女声，咬字清晰通透，适合朗读与日常清晰对话",
+    },
+    "zh_clear_female": {
+        "label": "清澈播音女声（普通话清晰款）",
+        "short": "清澈播音女声",
+        "engine": "v101",
+        "v10_voice": "zh_clear_female",
+        "desc": "干净清澈的标准普通话录音棚女声，音色稳定柔和",
     },
     "zh_warm_male": {
-        "label": "录音棚温润男声 · SSB0629（Gen-2 v9.1 零码本 CFM · 盲听 3.79/5.0）",
-        "short": "录音棚温润男声(v9.1)",
-        "engine": "v91",
-        "v9_voice": "zh_warm_male",
-        "desc": "全新 16.54h / 1,802 说话人零码本因果 CFM 架构（彻底告别旧 aidataset 音色，台湾男声 4.05 / 跨性别女转男 3.95）",
+        "label": "醇厚播音男声（推荐男声）",
+        "short": "醇厚播音男声",
+        "engine": "v101",
+        "v10_voice": "zh_warm_male_394",
+        "desc": "真实录音棚温润男声，彻底消除电子机械感，中文、方言与英语均清晰自然",
     },
     "zh_deep_male": {
-        "label": "录音棚磁性低沉男声 · SSB0623（Gen-2 v9.1 零码本 CFM · 105Hz）",
-        "short": "磁性低沉男声(v9.1)",
-        "engine": "v91",
-        "v9_voice": "zh_deep_male",
-        "desc": "AISHELL-3 录音棚低沉播音男声（105Hz 醇厚胸腔共鸣），同一 27 MB 零码本多说话人模型实时切换",
-    },
-    "en_studio_male": {
-        "label": "录音棚英文播音男声 · LibriTTS-R（Gen-2 v9.1 零码本 CFM）",
-        "short": "英文播音男声(v9.1)",
-        "engine": "v91",
-        "v9_voice": "en_studio_male",
-        "desc": "LibriTTS-R 录音棚英文男声（139Hz），跨语种中英/方言均可直接使用",
-    },
-    "zh_warm_female": {
-        "label": "录音棚温柔知性女声 · SSB0395（Gen-2 v9.2 声源滤波 · 198Hz）",
-        "short": "温柔知性女声(v9.2)",
-        "engine": "v92",
-        "v9_voice": "zh_warm_female",
-        "desc": "Gen-2 v9.2 解析谐波梳 + 一步确定性因果精修（198Hz 温柔女声，25 MB 全音色统一模型，CPU RTF ≈ 0.61）",
-    },
-    "zh_bright_female_v92": {
-        "label": "录音棚清亮女声 · SSB0005 极速零码本（Gen-2 v9.2 · RTF 0.63）",
-        "short": "清亮女声零码本(v9.2)",
-        "engine": "v92",
-        "v9_voice": "zh_bright_female",
-        "desc": "无码本 25 MB 极速因果声源滤波版清亮女声（243Hz 精准基频锁定，无需 135 MB 码本，RTF 降低 25%）",
-    },
-    "en_studio_female": {
-        "label": "录音棚英文表现力女声 · Expresso（Gen-2 v9.2 声源滤波）",
-        "short": "英文表现力女声(v9.2)",
-        "engine": "v92",
-        "v9_voice": "en_studio_female",
-        "desc": "Expresso 录音棚表现力女声（240Hz），支持任意中英文与方言实时还原",
-    },
-    "auto_match": {
-        "label": "自动贴合输入声线 · Auto-Match（Gen-2 v9.2 方案 C）",
-        "short": "自动贴合声线(v9.2)",
-        "engine": "v92",
-        "v9_voice": "auto_match",
-        "desc": "因果声纹预测网络直接从输入气声判断说话人性别与音高并映射至录音棚声线流形（1.2s 自动锁定防句中跳变）",
+        "label": "磁性低沉男声（推荐男声）",
+        "short": "磁性低沉男声",
+        "engine": "v101",
+        "v10_voice": "zh_deep_male",
+        "desc": "低沉稳重的录音棚播音男声，胸腔共鸣饱满自然",
     },
     "custom_ref": {
-        "label": "自定义参考音频 · 零样本克隆本音 / 任意目标音色（上传 3–10s 原声）",
-        "short": "自定义零样本音色(v9.2)",
-        "engine": "v92",
-        "v9_voice": "custom_ref",
-        "desc": "上传任意 3–10 秒干净人声片段（本人过往正常录音或任意男女声），零样本实时克隆该目标音色！",
+        "label": "自定义音色（上传 5–30 秒清晰原声，实时克隆目标声音）",
+        "short": "自定义克隆音色",
+        "engine": "v101",
+        "v10_voice": "custom_ref",
+        "desc": "上传任意 5–30 秒清晰人声（本人过往正常录音或任意男女声），零样本实时构建专属声库并还原",
     },
 }
 
 MODE_META: Dict[str, Dict[str, Any]] = {
     "quality": {
-        "label": "Quality（推荐 · 双路 SSL 最佳音质）",
+        "label": "标准高音质（推荐 · 256 ms 步长）",
         "encoders": "WavLM-base+ L6 + DistilHuBERT L2",
         "default_chunk_ms": 256,
-        "desc": "双路滑窗因果 SSL（L=300ms, R=60ms）+ Gen-2 多说话人引擎 / v8 旗舰精修，CPU 稳定 RTF < 0.85",
+        "desc": "双路因果声学特征 + 真人录音棚检索精修，CPU 实时流畅（RTF ≈ 0.75–0.85）",
     },
     "balanced": {
-        "label": "Balanced（低延迟均衡 · 200ms 步长）",
-        "encoders": "WavLM-base+ L6 + DistilHuBERT L2 / DistilHuBERT",
+        "label": "低延迟均衡（200 ms 步长）",
+        "encoders": "WavLM-base+ L6 + DistilHuBERT L2",
         "default_chunk_ms": 200,
-        "desc": "200ms 步长均衡延迟与顺滑度（v8 旗舰音色切换单路 DistilHuBERT 加速，v9.1/v9.2 保持全双路音质）",
+        "desc": "200 ms 更低延迟分块步长，兼顾响应速度与自然流畅度",
     },
     "fast": {
-        "label": "Fast（100ms 低延迟流式）",
-        "encoders": "100ms 小块因果流式",
+        "label": "极速低延迟（100 ms 步长）",
+        "encoders": "100 ms 小块因果流式",
         "default_chunk_ms": 100,
-        "desc": "100ms 极速分块步长，适合超低延迟实时交互测试",
+        "desc": "100 ms 超小分块步长，用于极低延迟实时交互测试",
     },
 }
 
@@ -273,59 +254,45 @@ def _get_engine(mode: str, voice: str) -> Any:
     vmeta = VOICE_META[voice]
     eng_kind = vmeta["engine"]
     ckpt_dir = Path(DEFAULT_CKPT_DIR)
+    enc_w, enc_d, voc = _get_shared_backbones()
 
     if eng_kind == "v8":
         key = f"v8_{mode}"
         if key not in _ENGINE_CACHE:
-            _ENGINE_CACHE[key] = StreamingArtificialLarynx(mode=mode, voice="studio_female", device="cpu")
+            shared_encs = {}
+            if enc_w is not None:
+                shared_encs["wlbp6"] = enc_w
+            if enc_d is not None:
+                shared_encs["dh2"] = enc_d
+            _ENGINE_CACHE[key] = StreamingArtificialLarynx(
+                mode=mode,
+                voice="studio_female",
+                device="cpu",
+                shared_encoders=shared_encs or None,
+                shared_vocos=voc,
+            )
         else:
             _ENGINE_CACHE[key].set_voice("studio_female")
         return _ENGINE_CACHE[key]
 
-    enc_w, enc_d, voc = _get_shared_backbones()
-    if eng_kind == "v91":
-        ckpt_p = ckpt_dir / "larynx_v91_cfm.pt"
-        if not ckpt_p.exists():
-            ckpt_p = ckpt_dir / "larynx_v9_cfm.pt"
-        if not ckpt_p.exists():
-            # Graceful fallback to v9.2 if v9.1 not present
-            eng_kind = "v92"
-        else:
-            if "v91" not in _ENGINE_CACHE:
-                _ENGINE_CACHE["v91"] = StreamingArtificialLarynxV9(
-                    voice=vmeta["v9_voice"],
-                    ckpt_path=str(ckpt_p),
-                    voice_bank_path=str(ckpt_dir / "v9_studio_voice_bank.pt"),
-                    n_steps=4,
-                    cfg_scale=1.0,
-                    infer_sigma_0=0.15,
-                    device="cpu",
-                    shared_enc_wlbp=enc_w,
-                    shared_enc_dh2=enc_d,
-                    shared_vocos=voc,
-                )
-            else:
-                _ENGINE_CACHE["v91"].set_voice(vmeta["v9_voice"])
-            return _ENGINE_CACHE["v91"]
-
-    # v9.2 SF-Harmonic Refiner (female / auto_match / custom_ref)
-    ckpt_p = ckpt_dir / "larynx_v92_sf.pt"
+    # v10.1 RAG-Larynx Universal Multi-Speaker Engine
+    ckpt_p = ckpt_dir / "larynx_v101_rag.pt"
     if not ckpt_p.exists():
-        ckpt_p = ckpt_dir / "larynx_v91_cfm.pt"
-    if "v92" not in _ENGINE_CACHE:
-        init_v = vmeta["v9_voice"] if vmeta["v9_voice"] != "custom_ref" else "auto_match"
-        _ENGINE_CACHE["v92"] = StreamingArtificialLarynxV9(
+        ckpt_p = ckpt_dir / "larynx_v10_rag.pt"
+    if "v101" not in _ENGINE_CACHE:
+        init_v = vmeta["v10_voice"] if vmeta["v10_voice"] != "custom_ref" else "zh_warm_female"
+        _ENGINE_CACHE["v101"] = StreamingArtificialLarynxV10(
             voice=init_v,
             ckpt_path=str(ckpt_p),
-            voice_bank_path=str(ckpt_dir / "v9_studio_voice_bank.pt"),
+            ckpt_dir=str(ckpt_dir),
             device="cpu",
             shared_enc_wlbp=enc_w,
             shared_enc_dh2=enc_d,
             shared_vocos=voc,
         )
-    elif vmeta["v9_voice"] != "custom_ref":
-        _ENGINE_CACHE["v92"].set_voice(vmeta["v9_voice"])
-    return _ENGINE_CACHE["v92"]
+    elif vmeta["v10_voice"] != "custom_ref":
+        _ENGINE_CACHE["v101"].set_voice(vmeta["v10_voice"])
+    return _ENGINE_CACHE["v101"]
 
 
 def _decode_to_wav_24k(src_path: Path, dst_path: Path) -> float:
@@ -384,7 +351,7 @@ def index():
 def health():
     return {
         "status": "ok",
-        "version": "5.0.0-gen2",
+        "version": "6.0.0-v10.1",
         "loaded_engines": list(_ENGINE_CACHE.keys()),
         "modes": MODE_META,
         "voices": VOICE_META,
@@ -456,10 +423,10 @@ def _run_streaming_job(
         engine = _get_engine(mode, voice)
         if voice == "custom_ref":
             if custom_ref_wav is None or not custom_ref_wav.exists():
-                raise HTTPException(status_code=400, detail="选择“自定义参考音频”时，请先上传一段 3–10 秒干净原声。")
+                raise HTTPException(status_code=400, detail="选择“自定义音色”时，请先上传一段 5–30 秒清晰原声。")
             ref_info = engine.set_reference_audio(str(custom_ref_wav), label="custom_ref")
             custom_f0_hz = ref_info.get("f0_hz")
-        eng_ver = getattr(engine, "engine_version", "v9")
+        eng_ver = getattr(engine, "engine_version", "v10.1_rag")
         _, rtf, avg_chunk_ms = engine.process_file_streaming(
             str(in_wav),
             str(out_wav),
@@ -477,7 +444,7 @@ def _run_streaming_job(
     v_short = v_meta.get("short", voice)
     if voice == "custom_ref" and custom_ref_name:
         hz_s = f" · {custom_f0_hz:.0f}Hz" if custom_f0_hz else ""
-        v_label = f"自定义零样本克隆 · {custom_ref_name}{hz_s}"
+        v_label = f"自定义克隆 · {custom_ref_name}{hz_s}"
         v_short = f"克隆:{custom_ref_name[:10]}"
 
     return {
@@ -510,7 +477,7 @@ def _run_streaming_job(
 def convert_preset(
     preset_id: str,
     mode: str = "quality",
-    voice: str = "studio_female",
+    voice: str = "zh_warm_female",
     chunk_ms: int = 256,
 ):
     if mode not in MODE_META:
@@ -533,7 +500,7 @@ def convert_preset(
 @app.post("/api/convert")
 async def convert_audio(
     mode: str = Form("quality"),
-    voice: str = Form("studio_female"),
+    voice: str = Form("zh_warm_female"),
     chunk_ms: int = Form(256),
     preset_id: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
@@ -579,7 +546,7 @@ async def convert_audio(
     custom_ref_name: Optional[str] = None
     if voice == "custom_ref":
         if ref_file is None or not ref_file.filename:
-            raise HTTPException(status_code=400, detail="请上传一段 3–10 秒干净参考音频用于零样本克隆音色")
+            raise HTTPException(status_code=400, detail="请上传一段 5–30 秒清晰参考音频用于实时克隆音色")
         rsuf = Path(ref_file.filename).suffix or ".bin"
         ref_raw = OUTPUT_DIR / f"{run_id}_ref_raw{rsuf}"
         rdata = await ref_file.read()
@@ -590,7 +557,7 @@ async def convert_audio(
         try:
             ref_dur = _decode_to_wav_24k(ref_raw, custom_ref_wav)
             if ref_dur < 0.5:
-                raise HTTPException(status_code=400, detail="参考音频时长过短（建议 3–10 秒清晰人声）")
+                raise HTTPException(status_code=400, detail="参考音频时长过短（建议 5–30 秒清晰人声）")
         finally:
             ref_raw.unlink(missing_ok=True)
         custom_ref_name = ref_file.filename

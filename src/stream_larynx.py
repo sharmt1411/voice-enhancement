@@ -426,6 +426,8 @@ class StreamingArtificialLarynx:
         vocos_threads: Optional[int] = None,
         parallel_encoders: bool = False,
         device: Optional[str] = None,
+        shared_encoders: Optional[Dict[str, _TruncatedEncoder]] = None,
+        shared_vocos=None,
     ):
         if mode not in self.MODE_SPECS:
             raise ValueError(f"mode must be one of {list(self.MODE_SPECS.keys())}, got {mode}")
@@ -523,7 +525,10 @@ class StreamingArtificialLarynx:
 
         if v4_ready:
             for name, nf in zip(self.enc_names, spec["net_files"]):
-                self.encoders[name] = _TruncatedEncoder(name, self.device)
+                if shared_encoders is not None and shared_encoders.get(name) is not None:
+                    self.encoders[name] = shared_encoders[name]
+                else:
+                    self.encoders[name] = _TruncatedEncoder(name, self.device)
                 ck = torch.load(os.path.join(self.ckpt_dir, nf), map_location="cpu", weights_only=False)
                 net = SuperCausalMemF0Net(
                     in_dim=ck["in_dim"],
@@ -548,7 +553,10 @@ class StreamingArtificialLarynx:
             self.cb_uv = cb_meta["uv"][::codebook_stride].float().contiguous().to(self.device)
 
             for name in self.enc_names:
-                self.encoders[name] = _TruncatedEncoder(name, self.device)
+                if shared_encoders is not None and shared_encoders.get(name) is not None:
+                    self.encoders[name] = shared_encoders[name]
+                else:
+                    self.encoders[name] = _TruncatedEncoder(name, self.device)
                 net_path = os.path.join(self.ckpt_dir, f"larynx_net_{name}.pt")
                 cb_feat_path = os.path.join(self.ckpt_dir, f"larynx_cb_{name}.pt")
                 if not os.path.exists(net_path) or not os.path.exists(cb_feat_path):
@@ -575,8 +583,11 @@ class StreamingArtificialLarynx:
             self.reset()
 
         self._fast_enc_idx = self.enc_names.index("dh2") if "dh2" in self.enc_names else len(self.enc_names) - 1
-        self.vocos = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(self.device)
-        self.vocos.eval()
+        if shared_vocos is not None:
+            self.vocos = shared_vocos
+        else:
+            self.vocos = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(self.device)
+            self.vocos.eval()
 
         self._executor = ThreadPoolExecutor(max_workers=len(self.enc_names)) if self.parallel_encoders else None
         print(
